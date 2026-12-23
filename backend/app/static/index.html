@@ -47,9 +47,13 @@
 <h3>Referee queue</h3>
 <div id="refereeQueue"></div>
 <button type="button" class="secondary" onclick="loadRefereeQueue()">Refresh referee queue</button>
+<div class="fable-create">
 <label for="fableMode">Mode</label><select id="fableMode"><option value="ai_matchup">AI matchup</option><option value="debate">Debate (personal knowledge)</option></select>
-<input id="fableTitle" placeholder="Matchup title"><textarea id="fableQuestion" placeholder="Fictional question"></textarea><input id="fableCharacters" placeholder="Characters, separated by commas">
+<label for="fableTitle">Matchup title</label><input id="fableTitle" placeholder="Matchup title">
+<label for="fableQuestion">Fictional question</label><textarea id="fableQuestion" placeholder="Fictional question"></textarea>
+<label for="fableCharacters">Characters, separated by commas</label><input id="fableCharacters" placeholder="Characters, separated by commas">
 <button type="button" onclick="createFable()">Create matchup</button><p id="fableMsg" class="notice"></p>
+</div>
 <div id="fableList"></div><div id="fableDetail"></div>
 </section>
 <section id="workspace" class="card" hidden>
@@ -125,7 +129,7 @@
 <div class="row"><button type="button" class="secondary" onclick="previewTurn()">Preview moderation</button><button type="button" onclick="submitTurn()">Submit turn</button><button type="button" class="secondary" onclick="refreshRoom()">Refresh</button></div>
 <p id="roomMsg" class="notice"></p>
 </div>
-<div id="reviewPanel" class="panel" hidden><h3>Pending turn reviews</h3><div id="reviews"></div><h3>Flagged source checks</h3><div id="factcheckQueueReview"></div><button type="button" class="secondary" onclick="loadFactcheckQueue()">Refresh verification queue</button></div>
+<div id="reviewPanel" class="panel" hidden><h3>Pending turn reviews</h3><p class="library-intro">A flagged turn stays off the debate record until a moderator approves or rejects it.</p><div id="reviews"></div><h3>Flagged source checks</h3><div id="factcheckQueueReview"></div><button type="button" class="secondary" onclick="loadFactcheckQueue()">Refresh verification queue</button></div>
 <div id="exportPanel" class="panel" hidden>
 <h3>Download debate record</h3>
 <p>Export the fixed question, claims, linked evidence, participants, and moderator rulings.</p>
@@ -134,6 +138,6 @@
 </section>
 </section>
 </main>
-<script src="/static/app.js?v=25"></script>
+<script src="/static/app.js?v=26"></script>
 </body>
 </html>
