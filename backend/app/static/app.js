@@ -7,6 +7,14 @@ const $ = id => document.getElementById(id);
 
 const ANSWERS = {yes: 'Yes', no: 'No', gap: 'Gap'};
 const STATUSES = {verified: 'Verified', supported: 'Supported', disputed: 'Disputed', unresolved: 'Unresolved', stale: 'Stale'};
+const RULINGS = {allowed: 'Allowed', disallowed: 'Disallowed', unverified: 'Unverified'};
+const RULED_BY = {ai: 'the referee', moderator: 'the moderator'};
+const CANON_STATUS = {primary_canon: 'Primary canon', secondary: 'Secondary', non_canon: 'Non-canon'};
+const IMPLEMENTATION = {not_implemented: 'not implemented', 'deterministic-lore': 'deterministic lore referee'};
+const PARTICIPANT_ROLES = {debater: 'Debater', moderator: 'Moderator', observer: 'Observer'};
+const PARTICIPANT_SIDES = {affirmative: 'Affirmative', negative: 'Negative', neutral: 'Neutral'};
+const TURN_STATUSES = {completed: 'Completed', pending: 'Pending', rejected: 'Rejected', flagged: 'Flagged for review'};
+const REVIEW_STATUSES = {pending: 'Waiting for a moderator', approved: 'Approved', rejected: 'Rejected'};
 
 async function api(path, opts = {}) {
   opts.headers = {...(opts.headers || {}), 'Content-Type': 'application/json'};
@@ -52,12 +60,18 @@ function formatScore(value) {
   return `${rounded} on a 0–1 scale (${percent}%)`;
 }
 
-function formatWhen(value) {
-  if (!value) return '';
+function parseUtc(value) {
+  if (!value) return null;
   let text = String(value).trim();
   if (/^\d{4}-\d{2}-\d{2}T/.test(text) && !/(?:Z|[+-]\d{2}:?\d{2})$/.test(text)) text += 'Z';
   const date = new Date(text);
-  if (Number.isNaN(date.getTime())) return String(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatWhen(value) {
+  if (!value) return '';
+  const date = parseUtc(value);
+  if (!date) return String(value);
   try {
     const formatted = date.toLocaleString(undefined, {year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
     const zone = date.toLocaleTimeString(undefined, {timeZoneName: 'short'}).split(' ').pop();
@@ -65,6 +79,21 @@ function formatWhen(value) {
   } catch {
     return date.toUTCString();
   }
+}
+
+function formatReviewedDate(value) {
+  if (!value) return 'unknown';
+  const date = parseUtc(value);
+  if (!date) return String(value).slice(0, 10);
+  return date.toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
+}
+
+function libraryNoticeText(debate) {
+  const notice = debate?.library_notice || 'A library entry is attached to this debate.';
+  if (debate?.library_last_reviewed_at && /Last reviewed /.test(notice)) {
+    return notice.replace(/Last reviewed \d{4}-\d{2}-\d{2}/, `Last reviewed ${formatReviewedDate(debate.library_last_reviewed_at)}`);
+  }
+  return notice;
 }
 
 function written(map, value) {
@@ -304,7 +333,7 @@ async function refreshVerifiedClaims() {
 }
 
 function versionArticle(version, current) {
-  return `<article class="item"><b>Version ${version.version_number}${current ? ' · current' : ''}</b><p>Answer: ${esc(written(ANSWERS, version.direct_answer))}</p><p>Status: ${esc(written(STATUSES, version.status))}</p><p>Outcome: ${esc(written({}, version.outcome))}</p><p><b>Facts:</b> ${esc(version.facts)}</p><p><b>Interpretation:</b> ${esc(version.interpretation)}</p><p><b>Uncertainty:</b> ${esc(blank(version.uncertainty))}</p><p>Last reviewed ${esc(String(version.last_reviewed_at).slice(0, 10))}. ${esc(version.change_log)}</p>${version.winning_reason ? `<p><b>Winning evidence:</b> source #${esc(version.winning_source_id)}. ${esc(version.winning_reason)}</p>` : ''}${confidenceList(version.confidence)}</article>`;
+  return `<article class="item"><b>Version ${version.version_number}${current ? ' · current' : ''}</b><p>Answer: ${esc(written(ANSWERS, version.direct_answer))}</p><p>Status: ${esc(written(STATUSES, version.status))}</p><p>Outcome: ${esc(written({}, version.outcome))}</p><p><b>Facts:</b> ${esc(version.facts)}</p><p><b>Interpretation:</b> ${esc(version.interpretation)}</p><p><b>Uncertainty:</b> ${esc(blank(version.uncertainty))}</p><p>Last reviewed ${esc(formatReviewedDate(version.last_reviewed_at))}. ${esc(version.change_log)}</p>${version.winning_reason ? `<p><b>Winning evidence:</b> source #${esc(version.winning_source_id)}. ${esc(version.winning_reason)}</p>` : ''}${confidenceList(version.confidence)}</article>`;
 }
 
 function renderEntry(entry, back = 'results') {
@@ -351,7 +380,7 @@ async function searchLibrary() {
     const rows = await api('/library/search?q=' + encodeURIComponent($('libraryQuery').value));
     $('libraryResults').innerHTML = rows.length ? rows.map(entry => {
       const current = entry.stale ? null : entry.current_version;
-      const answer = current ? `Answer: ${esc(written(ANSWERS, current.direct_answer))}. Status: ${esc(written(STATUSES, current.status))}. Last reviewed ${esc(String(current.last_reviewed_at).slice(0, 10))}.` : 'Not shown as the current answer.';
+      const answer = current ? `Answer: ${esc(written(ANSWERS, current.direct_answer))}. Status: ${esc(written(STATUSES, current.status))}. Last reviewed ${esc(formatReviewedDate(current.last_reviewed_at))}.` : 'Not shown as the current answer.';
       return `<article class="item"><b>Entry #${entry.id}</b><div>${esc(entry.question)}</div><div>${answer}${entry.status_label ? ` · ${esc(entry.status_label)}` : ''}</div><button type="button" data-open-entry="${entry.id}">Open entry</button></article>`;
     }).join('') : '<p class="muted">No library entry matches.</p>';
   } catch (error) {
@@ -404,7 +433,7 @@ async function renderLibraryAttachment() {
   if (!currentDebate || !currentDebate.library_entry_id) {
     if (currentDebate && currentDebate.library_notice) {
       banner.hidden = false;
-      banner.textContent = currentDebate.library_notice;
+      banner.textContent = libraryNoticeText(currentDebate);
     }
     return;
   }
@@ -412,11 +441,11 @@ async function renderLibraryAttachment() {
   currentLibraryEntry = entry;
   const stale = currentDebate.library_stale || entry.stale;
   banner.hidden = false;
-  banner.innerHTML = `<p>${esc(currentDebate.library_notice || 'A library entry is attached to this debate.')}${stale ? ' This answer is not current.' : ''}</p><p><a href="#library-entry-${entry.id}" data-open-entry="${entry.id}">Open library entry #${entry.id}</a></p>`;
+  banner.innerHTML = `<p>${esc(libraryNoticeText(currentDebate))}${stale ? ' This answer is not current.' : ''}</p><p><a href="#library-entry-${entry.id}" data-open-entry="${entry.id}">Open library entry #${entry.id}</a></p>`;
   if (!stale && entry.current_version) {
     const version = entry.current_version;
     const sources = (entry.sources || []).map(source => `<li>${esc(source.title)} (#${source.id})</li>`).join('') || '<li>No source is linked.</li>';
-    answer.innerHTML = `<article class="claim"><h3>Attached library answer</h3><p>Answer: ${esc(written(ANSWERS, version.direct_answer))}</p><p>Status: ${esc(written(STATUSES, version.status))}</p><p>Last reviewed ${esc(String(version.last_reviewed_at).slice(0, 10))}.</p><p><b>Facts:</b> ${esc(version.facts)}</p><p><b>Interpretation:</b> ${esc(version.interpretation)}</p><p><b>Uncertainty:</b> ${esc(blank(version.uncertainty))}</p><p><b>Evidence and sources</b></p><ul>${sources}</ul>${confidenceList(version.confidence)}<p><a href="#library-entry-${entry.id}" data-open-entry="${entry.id}">Open library entry #${entry.id}</a></p></article>`;
+    answer.innerHTML = `<article class="claim"><h3>Attached library answer</h3><p>Answer: ${esc(written(ANSWERS, version.direct_answer))}</p><p>Status: ${esc(written(STATUSES, version.status))}</p><p>Last reviewed ${esc(formatReviewedDate(version.last_reviewed_at))}.</p><p><b>Facts:</b> ${esc(version.facts)}</p><p><b>Interpretation:</b> ${esc(version.interpretation)}</p><p><b>Uncertainty:</b> ${esc(blank(version.uncertainty))}</p><p><b>Evidence and sources</b></p><ul>${sources}</ul>${confidenceList(version.confidence)}<p><a href="#library-entry-${entry.id}" data-open-entry="${entry.id}">Open library entry #${entry.id}</a></p></article>`;
   }
 }
 
@@ -515,11 +544,11 @@ async function refreshRoom() {
       ? `Current participant #${state.current_participant_id} · turn ${state.turn_sequence} · ${state.remaining_seconds ?? 0}s remaining`
       : 'Room waiting to be configured. Add a debater, then use Configure room.';
     $('participants').innerHTML = participants.length
-      ? participants.map(person => `<div class="item">${esc(person.display_name)} · ${esc(person.role)} · ${esc(person.side)} · #${person.id}</div>`).join('')
+      ? participants.map(person => `<div class="item">${esc(person.display_name)} · ${esc(written(PARTICIPANT_ROLES, person.role))} · ${esc(written(PARTICIPANT_SIDES, person.side))} · #${person.id}</div>`).join('')
       : '<p class="muted">No participants yet.</p>';
     $('firstDebater').innerHTML = '<option value="">First debater in the list</option>' + debaters.map(person => `<option value="${person.id}">#${person.id} ${esc(person.display_name)}</option>`).join('');
     $('turns').innerHTML = turns.length
-      ? turns.map(turn => `<article class="turn"><b>Participant #${turn.participant_id}</b><small>${esc(turn.status)} · turn ${turn.sequence_number}</small><p>${esc(turn.body) || '<em>No statement</em>'}</p></article>`).join('')
+      ? turns.map(turn => `<article class="turn"><b>Participant #${turn.participant_id}</b><small>${esc(written(TURN_STATUSES, turn.status))} · turn ${turn.sequence_number}</small><p>${esc(turn.body) || '<em>No statement</em>'}</p></article>`).join('')
       : '<p class="muted">No turns posted yet.</p>';
   } catch (error) {
     msg('roomMsg', error.message);
@@ -575,8 +604,8 @@ async function refreshReviews() {
   try {
     const rows = await api(`/debates/${currentDebate.id}/moderation-reviews`);
     $('reviews').innerHTML = rows.length
-      ? rows.map(review => `<article class="claim"><b>Review #${review.id}</b><p>${esc(review.body)}</p><small>${esc((review.analysis?.reasons || []).join(' ') || review.status)}</small>${review.status === 'pending' ? `<div class="row"><button type="button" onclick="decideReview(${review.id},true)">Approve</button><button type="button" class="danger" onclick="decideReview(${review.id},false)">Reject</button></div>` : ''}</article>`).join('')
-      : '<p class="muted">No moderation reviews.</p>';
+      ? rows.map(review => `<article class="claim"><b>Review #${review.id}</b> · ${esc(written(REVIEW_STATUSES, review.status))}<p>${esc(review.body)}</p><p>${esc((review.analysis?.reasons || []).join(' ') || 'No review reason recorded.')}</p>${review.status === 'pending' ? `<div class="row"><button type="button" onclick="decideReview(${review.id},true)">Approve turn</button><button type="button" class="danger" onclick="decideReview(${review.id},false)">Reject turn</button></div>` : ''}</article>`).join('')
+      : '<p class="muted">No turns are waiting for moderator review.</p>';
   } catch (error) {
     $('reviews').innerHTML = `<p class="error">${esc(error.message)}</p>`;
   }
@@ -719,30 +748,49 @@ async function loadFables() {
   } catch (error) { $('fableList').innerHTML = `<p class="error">${esc(error.message)}</p>`; }
 }
 
+function rulingHeadline(item) {
+  const ruling = written(RULINGS, item.ruling);
+  if (item.status === 'proposed') {
+    return `The referee proposed ${ruling}. A moderator has not yet accepted, overridden, or re-checked this ruling.`;
+  }
+  if (item.status === 'accepted' && item.ruled_by === 'moderator') {
+    return `The moderator ruled ${ruling}. This ruling is accepted and in effect.`;
+  }
+  if (item.status === 'accepted') {
+    return `The referee ruled ${ruling}. This ruling is accepted and in effect.`;
+  }
+  if (item.status === 'overridden') {
+    return `The moderator overrode the earlier ruling and ruled ${ruling}.`;
+  }
+  return `${item.ruled_by === 'moderator' ? 'The moderator' : 'The referee'} ruled ${ruling}.`;
+}
+
 function rulingHistory(move) {
   const history = move.rulings || [];
-  if (!history.length) return `<p>Ruling: ${esc(move.ruling || 'not ruled')}.</p>`;
-  return history.map(item => `<article class="item"><p><b>${esc(item.status)}: ${esc(item.ruling)}</b> · ruled_by ${esc(item.ruled_by)} · provider ${esc(item.provider_name || 'none')} ${esc(item.provider_version || '')} · confidence ${item.confidence == null ? 'none' : esc(item.confidence)}</p><p>Reason: ${esc(item.reason)}</p><p>Citation: ${esc(item.citation)}. Lore item IDs: ${esc((item.lore_item_ids || []).join(', ') || 'none')}.</p>${item.override_reason ? `<p>Override reason: ${esc(item.override_reason)}</p>` : ''}</article>`).join('');
+  if (!history.length) return `<p>Ruling: ${esc(written(RULINGS, move.ruling) || 'not ruled')}.</p>`;
+  return history.map(item => {
+    const provider = item.provider_name
+      ? `${esc(written(IMPLEMENTATION, item.provider_name))}${item.provider_version ? ` ${esc(item.provider_version)}` : ''}`
+      : 'none';
+    const lore = (item.lore_item_ids || []).length ? item.lore_item_ids.join(', ') : 'none';
+    return `<article class="item"><p><b>${esc(rulingHeadline(item))}</b></p><p>Ruled by ${esc(written(RULED_BY, item.ruled_by))}. Provider: ${provider}. Confidence: ${item.confidence == null ? 'none' : esc(item.confidence)}.</p><p>Reason: ${esc(item.reason)}</p><p>Citation: ${esc(item.citation)}. Lore item IDs: ${esc(lore)}.</p>${item.override_reason ? `<p>Override reason: ${esc(item.override_reason)}</p>` : ''}</article>`;
+  }).join('');
 }
 
 function fableDetail(row) {
-  const lore = row.lore.map(item => `<li>#${item.id} ${esc(item.work_title)}, ${esc(item.installment)}, ${esc(item.pinpoint)} · ${esc(item.canon_status)}. ${esc(item.body)}</li>`).join('') || '<li>No lore yet.</li>';
+  const lore = row.lore.map(item => `<li>#${item.id} ${esc(item.work_title)}, ${esc(item.installment)}, ${esc(item.pinpoint)} · ${esc(written(CANON_STATUS, item.canon_status))}. ${esc(item.body)}</li>`).join('') || '<li>No lore yet.</li>';
   const steps = row.steps.map(step => `<li>Step ${step.step_number} (lore ${esc(step.lore_item_ids.join(', '))}): ${esc(step.body)}</li>`).join('') || '<li>No reasoning steps yet.</li>';
-  const notes = row.canon_notes.map(note => `<li>${esc(note.kind)}: ${esc(note.note)}</li>`).join('') || '<li>None.</li>';
+  const notes = row.canon_notes.map(note => `<li>${esc(note.kind === 'silent' ? 'Canon is silent' : note.kind === 'contradicts' ? 'Canon contradicts itself' : note.kind)}: ${esc(note.note)}</li>`).join('') || '<li>None.</li>';
   const moves = row.moves.map(move => `<li><b>Move #${move.id}:</b> ${esc(move.move_text)}<div>${rulingHistory(move)}</div></li>`).join('') || '<li>No moves yet.</li>';
-  const settings = `<h3>Room settings</h3><label for="refereeMode">Referee mode</label><select id="refereeMode"><option value="ai_auto" ${row.referee_mode==='ai_auto'?'selected':''}>AI auto-rule</option><option value="ai_suggest" ${row.referee_mode==='ai_suggest'?'selected':''}>AI suggests + moderator confirms</option><option value="moderator_only" ${row.referee_mode==='moderator_only'?'selected':''}>Moderator only</option></select><label><input id="canonOnly" type="checkbox" ${row.canon_only?'checked':''}> Canon only</label><label><input id="personalKnowledge" type="checkbox" ${row.personal_knowledge_only?'checked':''}> Personal knowledge only</label><button type="button" onclick="saveFableSettings(${row.id})">Save room settings</button>`;
-  const debate = settings + (row.mode === 'debate' ? `<h3>Moves</h3><p>There is no control to ask the AI for help. The debater supplies the feat and the citation.</p><ul>${moves}</ul><select id="fableParticipant">${row.participants.map(person => `<option value="${person.id}">${esc(person.name)}</option>`).join('')}</select><textarea id="fableMove" placeholder="Power or feat the debater claims"></textarea><input id="fableCitation" placeholder="Canon citation supplied by the debater"><button type="button" onclick="addFableMove(${row.id})">Record move</button><h3>Moderator ruling</h3><p>${esc(row.referee_scope)}</p><input id="fableMoveId" placeholder="Move id"><select id="fableRuling"><option value="allowed">Allowed</option><option value="disallowed">Disallowed</option><option value="unverified">Unverified</option></select><textarea id="fableRulingReason" placeholder="Reason for this move only"></textarea><input id="fableRulingCitation" placeholder="Citation"><button type="button" onclick="ruleFableMove()">Record moderator ruling</button><h3>Debate outcome</h3><p>Label: debate. This does not write the AI matchup outcome.</p><input id="fableDebateOutcome" placeholder="Outcome, or undetermined by canon"><textarea id="fableDebateNote" placeholder="Based only on the moves made"></textarea><input id="fableOutcomeMoves" placeholder="Ruled move ids, comma separated"><button type="button" onclick="saveDebateOutcome(${row.id})">Save debate outcome</button><p><button type="button" class="secondary" onclick="runFableReferee(${row.id})">Run AI referee on submitted moves</button></p>` : `<ul>${moves}</ul><p><button type="button" class="secondary" onclick="runFableMatchup(${row.id})">Run AI matchup</button> An AI matchup run is not implemented.</p>`);
-  return `<article class="claim"><p><b>Fiction.</b> ${esc(row.cheating_notice)}</p><h3>${esc(row.title)}</h3><p>${esc(row.question)}</p><p>AI matchup outcome (${esc(row.ai_outcome_label)}): ${esc(row.ai_outcome || 'none')}</p><p>Debate outcome (${esc(row.debate_outcome_label)}): ${esc(row.debate_outcome || 'none')}</p><p>Automated analysis: ${esc(row.automated_analysis)}. Automated referee: ${esc(row.automated_referee)}.</p><h3>Lore</h3><ul>${lore}</ul><input id="loreWork" placeholder="Work title"><input id="loreInstallment" placeholder="Issue, episode, or film"><input id="lorePin" placeholder="Page or timestamp"><select id="loreCanon"><option value="primary_canon">Primary canon</option><option value="secondary">Secondary</option><option value="non_canon">Non-canon</option></select><textarea id="loreBody" placeholder="What the cited lore says"></textarea><button type="button" onclick="addFableLore(${row.id})">Add lore</button><h3>Reasoning</h3><ul>${steps}</ul><input id="stepNumber" type="number" min="1" value="1"><textarea id="stepBody" placeholder="Reasoning using only cited lore"></textarea><input id="stepLore" placeholder="Lore item ids"><button type="button" onclick="addFableStep(${row.id})">Add step</button><h3>Canon notes</h3><ul>${notes}</ul><select id="canonKind"><option value="silent">Canon is silent</option><option value="contradicts">Canon contradicts itself</option></select><textarea id="canonNote" placeholder="Note"></textarea><button type="button" onclick="addFableNote(${row.id})">Add canon note</button>${debate}<p id="fableDetailMsg" class="notice"></p></article>`;
+  const settings = `<div class="room-settings"><h3>Room settings</h3><label for="refereeMode">Referee mode</label><select id="refereeMode"><option value="ai_auto" ${row.referee_mode==='ai_auto'?'selected':''}>AI auto-rule</option><option value="ai_suggest" ${row.referee_mode==='ai_suggest'?'selected':''}>AI suggests + moderator confirms</option><option value="moderator_only" ${row.referee_mode==='moderator_only'?'selected':''}>Moderator only</option></select><label class="check" for="canonOnly"><input id="canonOnly" type="checkbox" ${row.canon_only?'checked':''}> Canon only</label><label class="check" for="personalKnowledge"><input id="personalKnowledge" type="checkbox" ${row.personal_knowledge_only?'checked':''}> Personal knowledge only</label><div class="actions"><button type="button" onclick="saveFableSettings(${row.id})">Save room settings</button></div></div>`;
+  const debate = settings + (row.mode === 'debate' ? `<h3>Moves</h3><p>There is no control to ask the AI for help. The debater supplies the feat and the citation.</p><ul>${moves}</ul><label for="fableParticipant">Debater</label><select id="fableParticipant">${row.participants.map(person => `<option value="${person.id}">${esc(person.name)}</option>`).join('')}</select><label for="fableMove">Power or feat the debater claims</label><textarea id="fableMove" placeholder="Power or feat the debater claims"></textarea><label for="fableCitation">Canon citation supplied by the debater</label><input id="fableCitation" placeholder="Canon citation supplied by the debater"><button type="button" onclick="addFableMove(${row.id})">Record move</button><h3>Moderator ruling</h3><p>${esc(row.referee_scope)}</p><label for="fableMoveId">Move id</label><input id="fableMoveId" placeholder="Move id"><label for="fableRuling">Ruling for this move only</label><select id="fableRuling"><option value="allowed">Allowed</option><option value="disallowed">Disallowed</option><option value="unverified">Unverified</option></select><label for="fableRulingReason">Reason for this move only</label><textarea id="fableRulingReason" placeholder="Reason for this move only"></textarea><label for="fableRulingCitation">Citation</label><input id="fableRulingCitation" placeholder="Citation"><button type="button" onclick="ruleFableMove()">Record moderator ruling</button><h3>Debate outcome</h3><p>This records the debate outcome only. It does not write the AI matchup outcome.</p><label for="fableDebateOutcome">Outcome, or undetermined by canon</label><input id="fableDebateOutcome" placeholder="Outcome, or undetermined by canon"><label for="fableDebateNote">Based only on the moves made</label><textarea id="fableDebateNote" placeholder="Based only on the moves made"></textarea><label for="fableOutcomeMoves">Ruled move ids, comma separated</label><input id="fableOutcomeMoves" placeholder="Ruled move ids, comma separated"><button type="button" onclick="saveDebateOutcome(${row.id})">Save debate outcome</button><p><button type="button" class="secondary" onclick="runFableReferee(${row.id})">Run AI referee on submitted moves</button></p>` : `<ul>${moves}</ul><p><button type="button" class="secondary" onclick="runFableMatchup(${row.id})">Run AI matchup</button> An AI matchup run is not implemented.</p>`);
+  return `<article class="claim"><p><b>Fiction.</b> ${esc(row.cheating_notice)}</p><h3>${esc(row.title)}</h3><p>${esc(row.question)}</p><p>AI matchup outcome: ${esc(row.ai_outcome || 'none')}</p><p>Debate outcome: ${esc(row.debate_outcome || 'none')}</p><p>Automated analysis: ${esc(written(IMPLEMENTATION, row.automated_analysis))}. Automated referee: ${esc(written(IMPLEMENTATION, row.automated_referee))}.</p><h3>Lore</h3><ul>${lore}</ul><label for="loreWork">Work title</label><input id="loreWork" placeholder="Work title"><label for="loreInstallment">Issue, episode, or film</label><input id="loreInstallment" placeholder="Issue, episode, or film"><label for="lorePin">Page or timestamp</label><input id="lorePin" placeholder="Page or timestamp"><label for="loreCanon">Canon status</label><select id="loreCanon"><option value="primary_canon">Primary canon</option><option value="secondary">Secondary</option><option value="non_canon">Non-canon</option></select><label for="loreBody">What the cited lore says</label><textarea id="loreBody" placeholder="What the cited lore says"></textarea><button type="button" onclick="addFableLore(${row.id})">Add lore</button><h3>Reasoning</h3><ul>${steps}</ul><label for="stepNumber">Step number</label><input id="stepNumber" type="number" min="1" value="1"><label for="stepBody">Reasoning using only cited lore</label><textarea id="stepBody" placeholder="Reasoning using only cited lore"></textarea><label for="stepLore">Lore item ids</label><input id="stepLore" placeholder="Lore item ids"><button type="button" onclick="addFableStep(${row.id})">Add step</button><h3>Canon notes</h3><ul>${notes}</ul><label for="canonKind">Canon note kind</label><select id="canonKind"><option value="silent">Canon is silent</option><option value="contradicts">Canon contradicts itself</option></select><label for="canonNote">Note</label><textarea id="canonNote" placeholder="Note"></textarea><button type="button" onclick="addFableNote(${row.id})">Add canon note</button>${debate}<p id="fableDetailMsg" class="notice"></p></article>`;
 }
 
 async function openFable(id) {
   const row = await api('/fable/matchups/' + id);
   $('fableDetail').innerHTML = fableDetail(row);
   await loadFables();
-}
-async function loadFables() {
-  const rows = await api('/fable/matchups');
-  $('fableList').innerHTML = rows.length ? rows.map(row => `<article class="item"><b>${esc(row.title)}</b><div>${row.mode === 'debate' ? 'Debate (personal knowledge)' : 'AI matchup'} · fiction</div><button type="button" data-open-fable="${row.id}">Open matchup</button></article>`).join('') : '<p class="muted">No fictional matchups yet.</p>';
 }
 async function addFableLore(id) { try { await api(`/fable/matchups/${id}/lore`, {method:'POST', body: JSON.stringify({work_title:$('loreWork').value, installment:$('loreInstallment').value, pinpoint:$('lorePin').value, canon_status:$('loreCanon').value, body:$('loreBody').value})}); await openFable(id); } catch (error) { msg('fableDetailMsg', error.message); } }
 async function addFableStep(id) { try { const lore = $('stepLore').value.split(',').map(value => Number(value.trim())).filter(Boolean); await api(`/fable/matchups/${id}/steps`, {method:'POST', body: JSON.stringify({step_number:Number($('stepNumber').value), body:$('stepBody').value, lore_item_ids:lore})}); await openFable(id); } catch (error) { msg('fableDetailMsg', error.message); } }
@@ -761,12 +809,12 @@ async function loadEvidenceChecks() {
 async function loadRefereeQueue() {
   try {
     const rows = await api('/fable/referee/queue');
-    $('refereeQueue').innerHTML = rows.length ? rows.map(row => `<article class="claim"><b>${esc(row.ruling)}</b> on move #${row.move_id} · ${esc(row.ruled_by)} · ${esc(row.provider_name || 'moderator')} ${esc(row.provider_version || '')}<p>${esc(row.reason)}</p><p>Citation: ${esc(row.citation)}. Lore ${esc((row.lore_item_ids || []).join(', ') || 'none')}. Confidence ${row.confidence == null ? 'none' : row.confidence}.</p><button type="button" onclick="acceptRuling(${row.id})">Accept</button> <button type="button" onclick="overrideRuling(${row.id})">Override</button> <button type="button" class="secondary" onclick="recheckRuling(${row.id})">Re-check</button></article>`).join('') : '<p class="muted">No proposed rulings. Participants cannot ask the referee for help.</p>';
+    $('refereeQueue').innerHTML = rows.length ? rows.map(row => `<article class="claim"><b>The referee proposed ${esc(written(RULINGS, row.ruling))} for move #${row.move_id}.</b><p>Waiting for a moderator to accept, override, or re-check. Ruled by ${esc(written(RULED_BY, row.ruled_by))}. Provider: ${esc(written(IMPLEMENTATION, row.provider_name || 'moderator'))}${row.provider_version ? ` ${esc(row.provider_version)}` : ''}.</p><p>${esc(row.reason)}</p><p>Citation: ${esc(row.citation)}. Lore item IDs: ${esc((row.lore_item_ids || []).join(', ') || 'none')}. Confidence: ${row.confidence == null ? 'none' : row.confidence}.</p><div class="queue-actions"><button type="button" onclick="acceptRuling(${row.id})">Accept this ruling</button> <button type="button" onclick="overrideRuling(${row.id})">Override as Disallowed</button> <button type="button" class="secondary" onclick="recheckRuling(${row.id})">Re-check this move</button></div></article>`).join('') : '<p class="muted">No proposed rulings. Participants cannot ask the referee for help.</p>';
   } catch (error) { $('refereeQueue').innerHTML = `<p class="error">${esc(error.message)}</p>`; }
 }
 async function acceptRuling(id) { await api(`/fable/rulings/${id}/accept`, {method:'POST'}); await loadRefereeQueue(); }
 async function overrideRuling(id) {
-  const reason = window.prompt('Override reason (required)');
+  const reason = window.prompt('Override reason (required). This records Disallowed for the submitted move only.');
   if (!reason) return;
   await api(`/fable/rulings/${id}/override`, {method:'POST', body: JSON.stringify({ruling:'disallowed', reason:'Moderator override of the recorded move only.', citation:'moderator record', override_reason:reason})});
   await loadRefereeQueue();
