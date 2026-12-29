@@ -693,6 +693,8 @@ def test_assistant_handoff_rejects_a_fabricated_quote(monkeypatch):
         rejected = db.query(ResearchRejection).filter(ResearchRejection.job_id == job.id).all()
     assert receipt["accepted"] == 1
     assert receipt["rejected"] == 2
+    assert any("not found" in row["reason"] for row in receipt["rejections"])
+    assert any("private or internal" in row["reason"] for row in receipt["rejections"])
     assert any("not found" in row.reason for row in rejected)
     assert any("private or internal" in row.reason for row in rejected)
     report = client.get(f"/claims/{claim['id']}/research").json()
@@ -747,9 +749,226 @@ def test_narrower_finding_is_linked_when_a_later_question_matches_that_point(mon
     report = client.get(f"/debates/{later['id']}/research").json()
     excerpts = [item.get("excerpt") for item in (report["debate"].get("latest") or {}).get("findings") or []]
     assert flu_quote in excerpts
+    assert "Vaccines reduce illness in several studies." not in excerpts
     assert "unreviewed research" in (report["debate"].get("reuse_note") or "").lower()
     assert _jobs(subject_type="debate", subject_id=later["id"])
     opposite = client.post("/debates", json={"title": "Not flu", "fixed_question": f"The flu vaccine did not reduce influenza cases in study {marker}."}).json()
     opposite_report = client.get(f"/debates/{opposite['id']}/research").json()
     opposite_excerpts = [item.get("excerpt") for item in (opposite_report["debate"].get("latest") or {}).get("findings") or []]
     assert flu_quote not in opposite_excerpts
+
+
+def test_broad_vaccine_findings_do_not_cover_a_narrower_vaccine_question(monkeypatch):
+    from app.core.config import settings
+    from app.services.research.assistant import job_payload, submit_results
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    marker = next(_seq)
+    broad = f"How effective are vaccines {marker}?"
+    debate = client.post("/debates", json={"title": "Broad vaccines", "fixed_question": broad}).json()
+    job = _jobs(subject_type="debate", subject_id=debate["id"])[0]
+    _run(job.id, ResearchTransport())
+
+    pages = {
+        "https://example.org/cdc-vaccines": "History shows that vaccines are the safest, most effective way to protect yourself and your family from many preventable diseases.",
+        "https://example.org/who-effectiveness": "Vaccines can stop most people from getting sick, but not everyone.",
+        "https://example.org/cdc-flu": (
+            "CDC conducts studies each flu season to help determine how well flu vaccines are working. "
+            "The results of vaccine effectiveness studies can vary based on the study design, the outcome measured, the population studied, and the season studied."
+        ),
+        "https://example.org/who-measles": (
+            "Measles vaccine is safe and effective. "
+            "Two doses of measles-containing vaccine provide 97% protection from infection and the potentially serious consequences of the disease."
+        ),
+    }
+
+    class PageTransport:
+        def request(self, method, url, headers=None, data=None):
+            body = pages.get(url, "").encode()
+            status = 200 if body else 404
+            return HttpResponse(status=status, url=url, body=body, content_type="text/plain")
+
+    with SessionLocal() as db:
+        receipt = submit_results(db, job.id, {
+            "status": "found",
+            "findings": [
+                {
+                    "url": "https://example.org/cdc-vaccines",
+                    "title": "Explaining How Vaccines Work",
+                    "publisher": "CDC",
+                    "source_type": "government_record",
+                    "quote": pages["https://example.org/cdc-vaccines"],
+                    "direction": "contextualizes",
+                    "point": broad,
+                    "query": "CDC vaccines effective",
+                    "reason": "General vaccine sentence.",
+                },
+                {
+                    "url": "https://example.org/who-effectiveness",
+                    "title": "Vaccine efficacy, effectiveness and protection",
+                    "publisher": "WHO",
+                    "source_type": "government_record",
+                    "quote": pages["https://example.org/who-effectiveness"],
+                    "direction": "contextualizes",
+                    "point": broad,
+                    "query": "WHO vaccine effectiveness",
+                    "reason": "General effectiveness sentence.",
+                },
+                {
+                    "url": "https://example.org/cdc-flu",
+                    "title": "Flu Vaccine Effectiveness Studies",
+                    "publisher": "CDC",
+                    "source_type": "government_record",
+                    "quote": "CDC conducts studies each flu season to help determine how well flu vaccines are working.",
+                    "direction": "contextualizes",
+                    "point": broad,
+                    "query": "CDC flu vaccine effectiveness",
+                    "reason": "Flu studies.",
+                    "additional_findings": [{
+                        "quote": "The results of vaccine effectiveness studies can vary based on the study design, the outcome measured, the population studied, and the season studied.",
+                        "point": f"How effective is the flu vaccine {marker}?",
+                        "direction": "contextualizes",
+                        "reason": "Flu effectiveness varies.",
+                    }],
+                },
+                {
+                    "url": "https://example.org/who-measles",
+                    "title": "What you need to know about measles",
+                    "publisher": "WHO",
+                    "source_type": "government_record",
+                    "quote": "Measles vaccine is safe and effective.",
+                    "direction": "contextualizes",
+                    "point": broad,
+                    "query": "WHO measles vaccine",
+                    "reason": "Measles sentence.",
+                    "additional_findings": [{
+                        "quote": "Two doses of measles-containing vaccine provide 97% protection from infection and the potentially serious consequences of the disease.",
+                        "point": f"How effective is the measles vaccine {marker}?",
+                        "direction": "contextualizes",
+                        "reason": "Measles figure.",
+                    }],
+                },
+            ],
+        }, transport=PageTransport())
+    assert receipt["accepted"] == 6
+    broad_report = client.get(f"/debates/{debate['id']}/research").json()["debate"]
+    assert broad_report["latest"]["search_summary"].startswith("Research assistant submitted 4 sources")
+    assert broad_report["latest"]["findings"][0]["point"]
+    assert broad_report["latest"]["findings"][0]["source_kind"] == "Government record"
+
+    flu = client.post("/debates", json={"title": "Flu vaccine", "fixed_question": f"How effective is the flu vaccine {marker}?"}).json()
+    flu_report = client.get(f"/debates/{flu['id']}/research").json()
+    flu_excerpts = [item.get("excerpt") or "" for item in (flu_report["debate"].get("latest") or {}).get("findings") or []]
+    assert any("vaccine effectiveness studies can vary" in excerpt for excerpt in flu_excerpts)
+    assert not any("safest, most effective way" in excerpt for excerpt in flu_excerpts)
+    assert not any(excerpt == "Measles vaccine is safe and effective." for excerpt in flu_excerpts)
+    flu_jobs = _jobs(subject_type="debate", subject_id=flu["id"])
+    assert flu_jobs
+    with SessionLocal() as db:
+        payload = job_payload(db, flu_jobs[0])
+    assert payload["related_findings"]
+    assert payload["gap"]
+    assert "context" in payload["gap"] or "missing" in payload["gap"]
+
+    measles = client.post("/debates", json={"title": "Measles vaccine", "fixed_question": f"How effective is the measles vaccine {marker}?"}).json()
+    measles_report = client.get(f"/debates/{measles['id']}/research").json()
+    measles_excerpts = [item.get("excerpt") or "" for item in (measles_report["debate"].get("latest") or {}).get("findings") or []]
+    assert any("97% protection" in excerpt for excerpt in measles_excerpts)
+    assert not any("safest, most effective way" in excerpt for excerpt in measles_excerpts)
+    assert not any("flu vaccines are working" in excerpt for excerpt in measles_excerpts)
+    assert _jobs(subject_type="debate", subject_id=measles["id"])
+
+
+def test_rejected_quotes_are_listed_and_not_called_missing_records(monkeypatch):
+    from app.core.config import settings
+    from app.services.research.assistant import submit_results
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    debate = client.post("/debates", json={"title": "Rejected quotes", "fixed_question": f"Did the agency publish the rejected figure {next(_seq)}?"}).json()
+    job = _jobs(subject_type="debate", subject_id=debate["id"])[0]
+    _run(job.id, ResearchTransport())
+
+    class PageTransport:
+        def request(self, method, url, headers=None, data=None):
+            return HttpResponse(status=200, url=url, body=b"The agency published the quarterly figure in table 1.", content_type="text/plain")
+
+    with SessionLocal() as db:
+        receipt = submit_results(db, job.id, {
+            "status": "found",
+            "findings": [{
+                "url": "https://example.org/agency-table",
+                "title": "Agency quarterly table",
+                "quote": "The agency never published any quarterly figure.",
+                "direction": "contradicts",
+                "query": "agency quarterly figure",
+                "reason": "Fabricated.",
+            }],
+        }, transport=PageTransport())
+    assert receipt["accepted"] == 0
+    assert receipt["rejected"] == 1
+    assert receipt["rejections"][0]["quote"] == "The agency never published any quarterly figure."
+    assert "not found" in receipt["rejections"][0]["reason"]
+    report = client.get(f"/debates/{debate['id']}/research").json()["debate"]
+    assert report["latest"]["outcome"] == "quotes_rejected"
+    assert "rejected" in (report["latest"]["result_summary"] or "").lower()
+    assert "found no records" not in (report["latest"]["outcome_label"] or "").lower()
+
+
+def test_pdf_extraction_keeps_words_and_extract_command_uses_the_same_text():
+    from app.services.factcheck.text import extract_text, repair_pdf_text
+    from app.services.research.assistant import extract_url, normalize_quote
+
+    assert "abbreviation" in repair_pdf_text("the abbrevia-\ntion")
+    stream = b"BT /F1 12 Tf 20 100 Td (Use the abbreviation when necessary.) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>stream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{index} 0 obj".encode() + obj + b"endobj\n")
+    xref = len(pdf)
+    pdf.extend(f"xref\n0 {len(objects)+1}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(f"trailer<< /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    text = extract_text(bytes(pdf), "application/pdf") or ""
+    assert "the abbreviation" in text
+
+    class PageTransport:
+        def request(self, method, url, headers=None, data=None):
+            return HttpResponse(status=200, url=url, body=b"Use the abbreviation when necessary.", content_type="text/plain")
+
+    extracted = extract_url("https://example.org/handbook", transport=PageTransport())
+    assert extracted["ok"] is True
+    assert normalize_quote("Use the abbreviation when necessary.") in normalize_quote(extracted["text"])
+    blocked = extract_url("http://127.0.0.1/secret", transport=PageTransport())
+    assert blocked["ok"] is False
+    assert "private or internal" in blocked["error"]
+
+
+def test_handoff_script_resolves_relative_paths_from_the_caller(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    out = tmp_path / "waiting.json"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(__import__("pathlib").Path(__file__).resolve().parents[1])
+    env["DATABASE_URL"] = os.environ["DATABASE_URL"]
+    completed = subprocess.run(
+        [sys.executable, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "research_assistant.py"), "list", "--out", "waiting.json"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert out.exists()
+    assert "jobs" in out.read_text()

@@ -23,6 +23,7 @@ STATUS_WORDS = {
 OUTCOME_WORDS = {
     "found": "Records were found",
     "no_results": "The search ran and found no records",
+    "quotes_rejected": "Every submitted quote was rejected",
     "partial": "The search ran, and some catalogs failed",
     "failed": "The search failed",
     "reused_library": "A settled library answer was reused",
@@ -41,6 +42,10 @@ KIND_WORDS = {
     "archival": "Archival record",
     "company_filing": "Company filing",
     "peer_reviewed": "Scholarly record",
+    "reputable_news": "News report",
+    "expert_analysis": "Expert analysis",
+    "advocacy": "Advocacy source",
+    "user_generated": "User-generated source",
     "unknown": "Record",
 }
 
@@ -63,7 +68,10 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
     failed = [row for row in searches if row.status == "failed"]
     unset = [row for row in searches if row.status == "not_set_up"]
     catalogs_tried = {row.catalog for row in searched}
-    search_summary = f"Searched {len(catalogs_tried)} sources"
+    if (job.searched_catalogs or "").startswith("Research assistant submitted"):
+        search_summary = job.searched_catalogs
+    else:
+        search_summary = f"Searched {len(catalogs_tried)} sources"
     if failed:
         search_summary += f"; {len({row.catalog for row in failed})} could not be reached"
     if unset:
@@ -123,6 +131,7 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
                 "source_kind": KIND_WORDS.get(row.source_kind, "Record"),
                 "catalog": row.catalog_label,
                 "query": row.query,
+                "point": row.point or row.query,
                 "retrieved_at": row.retrieved_at,
                 "retrieved_from": row.retrieved_from,
                 "source_id": row.source_id,
@@ -149,6 +158,7 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
     jobs = _jobs_for(db, subject_type, subject_id)
     latest = jobs[-1] if jobs else None
     reuse_note = None
+    reused_at = None
     if latest is None:
         from app.services.research.reuse import latest_reuse
 
@@ -157,14 +167,11 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
             latest = db.get(ResearchJob, reuse.job_id)
             if latest is not None:
                 jobs = [latest]
-                when = latest.completed_at.isoformat() if latest.completed_at else "an earlier search"
+                reused_at = latest.completed_at
                 if reuse.kind == "shared_in_progress":
                     reuse_note = "This item shares research that is already in progress. Unreviewed research is not a reviewed library answer."
                 else:
-                    reuse_note = (
-                        f"Reused unreviewed research from {when}. "
-                        "This is not a reviewed library answer."
-                    )
+                    reuse_note = "Reused unreviewed research. This is not a reviewed library answer."
     from app.services.research.reuse import linked_findings
 
     reused_findings = linked_findings(db, subject_type, subject_id)
@@ -173,11 +180,13 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
         if source_job is not None:
             latest = source_job
             jobs = [source_job]
+            reused_at = source_job.completed_at or reused_findings[0].retrieved_at
             reuse_note = (
                 "Reused stored findings for this point. "
                 "This is unreviewed research, not a reviewed library answer."
             )
     elif reused_findings and latest is not None:
+        reused_at = reused_findings[0].retrieved_at
         reuse_note = (
             "Some stored findings already address this point. "
             "EPIC linked them and is researching the gap. "
@@ -198,33 +207,48 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
         "jobs": [_job_payload(db, job) for job in jobs],
         "latest": _job_payload(db, latest) if latest else None,
         "reuse_note": reuse_note,
+        "reused_at": reused_at,
     }
     if reused_findings and payload["latest"] is not None:
+        own_job = bool(jobs_for_subject := _jobs_for(db, subject_type, subject_id))
+        linked_ids = {finding.id for finding in reused_findings}
+        if not own_job:
+            payload["latest"]["findings"] = [
+                item for item in payload["latest"]["findings"] if item["id"] in linked_ids
+            ]
         seen = {item["id"] for item in payload["latest"]["findings"]}
         for finding in reused_findings:
             if finding.id in seen:
                 continue
-            payload["latest"]["findings"].append({
-                "id": finding.id,
-                "title": finding.title,
-                "url": finding.url,
-                "identifier": finding.identifier,
-                "excerpt": finding.excerpt,
-                "excerpt_note": finding.excerpt_note,
-                "what_the_source_says": finding.excerpt or finding.excerpt_note,
-                "stance": finding.stance,
-                "stance_label": STANCE_WORDS.get(finding.stance, finding.stance),
-                "answer_given": finding.answer_given,
-                "source_kind": KIND_WORDS.get(finding.source_kind, "Record"),
-                "catalog": finding.catalog_label,
-                "query": finding.point or finding.query,
-                "retrieved_at": finding.retrieved_at,
-                "retrieved_from": finding.retrieved_from,
-                "source_id": finding.source_id,
-                "check_status": finding.check_status,
-                "scope_note": finding.scope_note,
-            })
+            payload["latest"]["findings"].append(_finding_payload(finding))
     return payload
+
+
+def _finding_payload(finding: ResearchFinding) -> dict:
+    return {
+        "id": finding.id,
+        "title": finding.title,
+        "url": finding.url,
+        "identifier": finding.identifier,
+        "excerpt": finding.excerpt,
+        "excerpt_note": finding.excerpt_note,
+        "what_the_source_says": finding.excerpt or finding.excerpt_note,
+        "stance": finding.stance,
+        "stance_label": (
+            f"Gives this answer: {finding.answer_given}" if finding.stance == "answers" and finding.answer_given
+            else STANCE_WORDS.get(finding.stance, finding.stance)
+        ),
+        "answer_given": finding.answer_given,
+        "source_kind": KIND_WORDS.get(finding.source_kind, "Record"),
+        "catalog": finding.catalog_label,
+        "query": finding.query,
+        "point": finding.point or finding.query,
+        "retrieved_at": finding.retrieved_at,
+        "retrieved_from": finding.retrieved_from,
+        "source_id": finding.source_id,
+        "check_status": finding.check_status,
+        "scope_note": finding.scope_note,
+    }
 
 
 @router.get("/knowledge/jobs/{job_id}/research")
@@ -316,6 +340,13 @@ def assistant_submit(job_id: int, payload: dict, db: Session = Depends(get_db), 
         return submit_results(db, job_id, payload)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/research/assistant/extract")
+def assistant_extract(payload: dict, _: None = Depends(_assistant_token)):
+    from app.services.research.assistant import extract_url
+
+    return extract_url(str(payload.get("url") or ""))
 
 
 @router.get("/knowledge/dossiers/{dossier_id}/research")

@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -33,6 +34,19 @@ from app.services.research.excerpt import scope_note
 from app.services.research.runner import _link_claim, _scope_fields, _source_for_hit
 
 JUDGED = {"supports", "contradicts", "answers", "contextualizes"}
+SOURCE_KINDS = {
+    "primary_law",
+    "government_record",
+    "official_data",
+    "archival",
+    "company_filing",
+    "peer_reviewed",
+    "reputable_news",
+    "expert_analysis",
+    "advocacy",
+    "user_generated",
+    "unknown",
+}
 _pending_jobs: list[int] = []
 _notify_lock = threading.Lock()
 _notify_timer: threading.Timer | None = None
@@ -77,24 +91,52 @@ def job_payload(db: Session, job: ResearchJob) -> dict:
         "status": job.status.value,
         "claimed_by": job.assistant_claimed_by,
         "related_findings": _related_findings(db, job),
+        "gap": _gap_for_job(db, job),
+    }
+
+
+def _finding_brief(finding) -> dict:
+    return {
+        "finding_id": finding.id,
+        "job_id": finding.job_id,
+        "title": finding.title,
+        "url": finding.url,
+        "quote": finding.excerpt,
+        "point": finding.point or finding.query,
+        "direction": finding.stance,
+        "researched_at": finding.retrieved_at.isoformat() if finding.retrieved_at else None,
     }
 
 
 def _related_findings(db: Session, job: ResearchJob) -> list[dict]:
     from app.models.research import ResearchFinding
+    from app.services.research.reuse import linked_findings
 
-    ids = [int(part) for part in (job.related_job_ids or "").split(",") if part.strip().isdigit()]
     rows = []
+    seen = set()
+    if job.subject_type and job.subject_id:
+        for finding in linked_findings(db, job.subject_type, job.subject_id):
+            rows.append(_finding_brief(finding))
+            seen.add(finding.id)
+    ids = [int(part) for part in (job.related_job_ids or "").split(",") if part.strip().isdigit()]
     for job_id in ids:
         for finding in db.query(ResearchFinding).filter(ResearchFinding.job_id == job_id).limit(5):
-            rows.append({
-                "job_id": job_id,
-                "title": finding.title,
-                "url": finding.url,
-                "quote": finding.excerpt,
-                "researched_at": finding.retrieved_at.isoformat() if finding.retrieved_at else None,
-            })
+            if finding.id in seen:
+                continue
+            rows.append(_finding_brief(finding))
+            seen.add(finding.id)
     return rows
+
+
+def _gap_for_job(db: Session, job: ResearchJob) -> str | None:
+    from app.services.research.reuse import gap_description, linked_findings
+
+    if not job.subject_type or not job.subject_id:
+        return None
+    linked = linked_findings(db, job.subject_type, job.subject_id)
+    if not linked:
+        return None
+    return gap_description(job.query, linked)
 
 
 def list_waiting(db: Session) -> list[dict]:
@@ -126,6 +168,8 @@ def normalize_quote(text: str) -> str:
     }
     for source, target in replacements.items():
         folded = folded.replace(source, target)
+    folded = folded.replace("\u00ad", "")
+    folded = re.sub(r"(\w)-\s+(\w)", r"\1\2", folded)
     return " ".join(folded.split()).casefold()
 
 
@@ -221,6 +265,9 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
         answer = str(item.get("answer_given") or "").strip() or None
         if answer and normalize_quote(answer) not in normalize_quote(quote):
             answer = None
+        suggested = str(item.get("source_type") or item.get("source_kind") or "unknown").strip()
+        if suggested not in SOURCE_KINDS:
+            suggested = "unknown"
         hit = CatalogHit(
             catalog="research_assistant",
             catalog_label="Research assistant",
@@ -229,10 +276,20 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
             identifier=item.get("identifier"),
             snippet=quote,
             publisher=item.get("publisher"),
-            source_kind="unknown",
+            source_kind=suggested,
             retrieved_from=response.url,
         )
         source = _source_for_hit(db, hit)
+        if suggested != "unknown" and not source.source_type_reviewed:
+            from app.services.research.runner import KIND_TO_TYPE
+            from app.models.evidence import SourceType
+
+            mapped = KIND_TO_TYPE.get(suggested, SourceType.unknown)
+            if suggested in {member.value for member in SourceType}:
+                mapped = SourceType(suggested)
+            if source.source_type == SourceType.unknown and mapped != SourceType.unknown:
+                source.source_type = mapped
+                source.source_type_reviewed = False
         db.commit()
         try:
             run_source_checks(db, source.id, transport=client)
@@ -283,7 +340,7 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
                 answer_given=stored_answer,
                 stance=stored_direction,
                 overlap_score=0.0,
-                source_kind="unknown",
+                source_kind=suggested,
                 retrieved_at=utcnow(),
                 retrieved_from=response.url,
                 check_status=str(check_status)[:40] if check_status else None,
@@ -297,17 +354,69 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
         db.commit()
 
     job = db.get(ResearchJob, job_id)
+    db.flush()
+    rejections = (
+        db.query(ResearchRejection)
+        .filter(ResearchRejection.job_id == job.id)
+        .order_by(ResearchRejection.id)
+        .all()
+    )
+    submitted = {
+        (row.url or row.title or "")
+        for row in db.query(ResearchFinding).filter(ResearchFinding.job_id == job.id)
+    }
+    submitted.update(row.url or row.title or "" for row in rejections)
+    submitted.discard("")
+    job.searched_catalogs = f"Research assistant submitted {len(submitted)} sources"
     job.status = ResearchJobStatus.completed
-    job.outcome = "found" if accepted else "no_results"
     job.current_step = "Search finished"
     job.progress_percent = 100
     job.completed_at = utcnow()
-    job.result_summary = (
-        f"The research assistant submitted sources. EPIC confirmed {accepted} quote(s) and rejected {rejected}. "
-        "A confirmed quote is not proof, and nothing here is marked Verified."
-    )
+    if accepted:
+        job.outcome = "found"
+        job.result_summary = (
+            f"The research assistant submitted sources. EPIC confirmed {accepted} quote(s) and rejected {rejected}. "
+            "A confirmed quote is not proof, and nothing here is marked Verified."
+        )
+    elif rejected:
+        job.outcome = "quotes_rejected"
+        job.result_summary = (
+            f"Every submitted quote was rejected. EPIC confirmed 0 quotes and rejected {rejected}. "
+            "A quote is kept only when EPIC finds it in the retrieved source."
+        )
+    else:
+        job.outcome = "no_results"
+        job.result_summary = "The research assistant found no relevant records."
     db.commit()
-    return {"job_id": job.id, "accepted": accepted, "rejected": rejected, "status": job.outcome}
+    return {
+        "job_id": job.id,
+        "accepted": accepted,
+        "rejected": rejected,
+        "status": job.outcome,
+        "rejections": [
+            {"url": row.url, "title": row.title, "quote": row.quote, "reason": row.reason}
+            for row in rejections
+        ],
+    }
+
+
+def extract_url(url: str, transport=None) -> dict:
+    """Fetch a public URL and return the text EPIC uses to confirm quotes."""
+    blocked = public_url(url)
+    if blocked:
+        return {"url": url, "ok": False, "error": blocked, "text": None}
+    client = transport or get_transport()
+    response = client.request("GET", url)
+    if response.error or response.status is None or response.status >= 400:
+        return {"url": url, "ok": False, "error": "The source page could not be fetched.", "text": None}
+    text = extract_text(response.body, response.content_type) or ""
+    return {
+        "url": url,
+        "final_url": response.url,
+        "ok": True,
+        "content_type": response.content_type,
+        "text": text,
+    }
 
 
 def sign_body(secret: str, body: bytes, timestamp: int | None = None) -> str:

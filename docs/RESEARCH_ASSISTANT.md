@@ -8,7 +8,10 @@ A bot on the same machine can use the command-line script. It reads and writes J
 PYTHONPATH=backend python3 scripts/research_assistant.py list --out waiting.json
 PYTHONPATH=backend python3 scripts/research_assistant.py take --job 12 --assistant bot --out job-12.json
 PYTHONPATH=backend python3 scripts/research_assistant.py submit --job 12 --results results-12.json --out receipt-12.json
+PYTHONPATH=backend python3 scripts/research_assistant.py extract --url https://example.org/page --out page.json
 ```
+
+Relative `--out` and `--results` paths are resolved from the directory where the command is run. The documented commands are meant to be run from the repository root.
 
 `waiting.json` lists jobs. Each job includes the question or claim, scope, and what it is attached to:
 
@@ -26,7 +29,9 @@ PYTHONPATH=backend python3 scripts/research_assistant.py submit --job 12 --resul
       "dossier_id": null,
       "scope": {"geography": null, "timeframe": null, "population": null},
       "status": "waiting",
-      "claimed_by": null
+      "claimed_by": null,
+      "related_findings": [],
+      "gap": null
     }
   ]
 }
@@ -45,6 +50,7 @@ Found sources:
       "identifier": null,
       "title": "Agency quarterly table",
       "publisher": "Example Agency",
+      "source_type": "government_record",
       "quote": "The agency published the quarterly figure in table 1.",
       "direction": "supports",
       "answer_given": null,
@@ -77,9 +83,13 @@ Failed search:
 {"status": "failed", "error": "The assistant could not finish the search."}
 ```
 
-`direction` must be one of `supports`, `contradicts`, `answers`, `contextualizes`, or `unknown`. For an open question, `answer_given` must appear in the quote. `point` is the specific point the quote addresses. It may be narrower than the original question. `additional_findings` can record other exact quotes from the same source, each with its own point. EPIC verifies every quote against the text it retrieves.
+`direction` must be one of `supports`, `contradicts`, `answers`, `contextualizes`, or `unknown`. For an open question, `answer_given` must appear in the quote. `point` is the specific point the quote addresses. It may be narrower than the original question. `additional_findings` can record other exact quotes from the same source, each with its own point. `source_type` is a suggestion such as `government_record` or `peer_reviewed`. EPIC stores it as unreviewed. EPIC verifies every quote against the text it retrieves.
 
-EPIC fetches each URL itself. The quote must appear in that retrieved text, allowing whitespace and typographic differences. A quote that cannot be confirmed is rejected and recorded. A page that cannot be fetched is recorded as unconfirmed. Private and internal addresses are refused.
+When a job is filling a gap, `related_findings` lists the findings already linked to that point, and `gap` says what is still missing.
+
+`extract` fetches a URL with the same private-address guard and returns the text EPIC uses to confirm quotes. Copy quotes from that text.
+
+EPIC fetches each URL itself. The quote must appear in that retrieved text, allowing whitespace, hyphenated line breaks, and typographic differences. A quote that cannot be confirmed is rejected and recorded. The receipt lists each rejected quote and the reason. If every quote is rejected, the job says so rather than reporting that no records were found. A page that cannot be fetched is recorded as unconfirmed. Private and internal addresses are refused.
 
 Confirmed findings use the same source checks and scoring gates as the built-in search. They are labeled as found by the research assistant. This path does not mark anything Verified. A finding is attached to a claim only when its direction was judged.
 
@@ -88,6 +98,7 @@ The same endpoints are available with header `X-EPIC-Assistant-Token` when `RESE
 - `GET /research/assistant/jobs`
 - `POST /research/assistant/jobs/{job_id}/take` with `{"assistant_id": "bot"}`
 - `POST /research/assistant/jobs/{job_id}/submit` with the result JSON
+- `POST /research/assistant/extract` with `{"url": "https://example.org/page"}`
 
 Optional webhook: set `RESEARCH_ASSISTANT_WEBHOOK_URL`, `RESEARCH_ASSISTANT_WEBHOOK_SECRET`, and `RESEARCH_ASSISTANT_WEBHOOK_HEADER`. Bursts are coalesced. The signature header is `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`.
 

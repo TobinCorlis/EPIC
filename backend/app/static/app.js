@@ -311,7 +311,8 @@ function researchStatusLabel(job) {
 function renderFinding(finding) {
   const link = finding.url ? `<a href="${esc(finding.url)}" target="_blank" rel="noopener">${esc(finding.title)}</a>` : esc(finding.title);
   const said = finding.excerpt || 'No passage that addresses this point was available.';
-  return `<article class="evidence-link"><b>${link}</b><p>${esc(finding.source_kind)} · ${esc(finding.catalog)}</p><p><b>What the source says:</b> ${esc(said)}</p><p>${esc(finding.stance_label)}</p><p>Searched with: ${esc(finding.query)}</p><p>Retrieved ${esc(readableDate(finding.retrieved_at))}${finding.url ? ` · <a href="${esc(finding.url)}" target="_blank" rel="noopener">${esc(finding.url)}</a>` : ''}</p>${finding.scope_note ? `<p>${esc(finding.scope_note)}</p>` : ''}<p>A search hit is not proof. This record is not marked Verified by the search.</p></article>`;
+  const point = finding.point ? `<p><b>Point:</b> ${esc(finding.point)}</p>` : '';
+  return `<article class="evidence-link"><b>${link}</b><p>${esc(finding.source_kind)} · ${esc(finding.catalog)}</p>${point}<p><b>What the source says:</b> ${esc(said)}</p><p>${esc(finding.stance_label)}</p><p>Searched with: ${esc(finding.query)}</p><p>Retrieved ${esc(readableDate(finding.retrieved_at))}${finding.url ? ` · <a href="${esc(finding.url)}" target="_blank" rel="noopener">${esc(finding.url)}</a>` : ''}</p>${finding.scope_note ? `<p>${esc(finding.scope_note)}</p>` : ''}<p>A search hit is not proof. This record is not marked Verified by the search.</p></article>`;
 }
 
 function renderResearchReport(report, heading) {
@@ -320,7 +321,8 @@ function renderResearchReport(report, heading) {
   const searches = (latest?.searches || []).map(row => `<li>${esc(row.catalog)}: ${esc(row.status_label)}. Query: ${esc(row.query)}${row.error_message ? '. ' + esc(row.error_message) : ''}</li>`).join('');
   const findings = (latest?.findings || []).map(renderFinding).join('') || '<p class="muted">No relevant records were kept for this search.</p>';
   const summary = latest?.search_summary || 'No search summary is recorded yet.';
-  return `<article class="claim research-block"><h3>${esc(heading)}</h3><p><b>Research status:</b> ${esc(report.status_label || researchStatusLabel(latest))}</p>${report.reuse_note ? `<p>${esc(report.reuse_note)}</p>` : ''}${report.skip_reason ? `<p>${esc(report.skip_reason)}</p>` : ''}${latest?.result_summary ? `<p>${esc(latest.result_summary)}</p>` : ''}<p><b>Sources searched:</b> ${esc(summary)}</p>${searches ? `<details><summary>Show each source search</summary><ul>${searches}</ul></details>` : ''}<div>${findings}</div></article>`;
+  const reused = report.reuse_note ? `<p>${esc(report.reuse_note)}${report.reused_at ? ` Researched ${esc(readableDate(report.reused_at))}.` : ''}</p>` : '';
+  return `<article class="claim research-block"><h3>${esc(heading)}</h3><p><b>Research status:</b> ${esc(report.status_label || researchStatusLabel(latest))}</p>${reused}${report.skip_reason ? `<p>${esc(report.skip_reason)}</p>` : ''}${latest?.result_summary ? `<p>${esc(latest.result_summary)}</p>` : ''}<p><b>Sources searched:</b> ${esc(summary)}</p>${searches ? `<details><summary>Show each source search</summary><ul>${searches}</ul></details>` : ''}<div>${findings}</div></article>`;
 }
 
 async function createTopic() {
