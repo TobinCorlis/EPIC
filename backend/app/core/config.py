@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     referee_llm_api_key: str = ""
     referee_llm_model: str = ""
     factcheck_contact_email: str = "factcheck@epic.local"
-    factcheck_timeout_seconds: float = 20.0
+    factcheck_timeout_seconds: float = 25.0
     factcheck_retries: int = 2
     factcheck_min_interval_seconds: float = 1.0
     factcheck_cache_hours: int = 24

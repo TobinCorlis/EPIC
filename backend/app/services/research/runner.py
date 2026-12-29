@@ -32,7 +32,14 @@ BLOCKED_MARKERS = (
     "enable javascript",
     "are you a robot",
     "cf-browser-verification",
+    "this site uses cookies",
+    "unblock#handlesubmit",
 )
+GENERIC_SNIPPETS = {
+    "also available in digital form.",
+    "also available in digital form",
+    "microfilmed for preservation also available in digital form.",
+}
 from app.services.research.grounding import grounded_quote
 
 KIND_TO_TYPE = {
@@ -97,7 +104,9 @@ def _usable_text(text: str | None) -> str | None:
     if not text or not text.strip():
         return None
     folded = text.casefold()
-    if any(marker in folded for marker in BLOCKED_MARKERS) and len(text) < 1200:
+    if any(marker in folded for marker in BLOCKED_MARKERS):
+        return None
+    if folded.strip() in GENERIC_SNIPPETS:
         return None
     return text
 
@@ -116,10 +125,17 @@ def _fetch_text(transport, hit: CatalogHit) -> tuple[str | None, str | None]:
 
 
 def _relevant(query: str, hit: CatalogHit) -> bool:
+    from app.services.factcheck.text import tokens
+
     blob = " ".join(part for part in (hit.title, hit.snippet) if part)
-    return jaccard(query, blob) >= 0.08 or any(
-        token in blob.casefold() for token in query.casefold().split() if len(token) > 4
-    )
+    needed = {token for token in tokens(query) if len(token) > 3}
+    found = tokens(blob)
+    if not needed:
+        return True
+    key = {token for token in needed if len(token) >= 7}
+    if key and not (key & found):
+        return False
+    return len(needed & found) >= min(2, len(needed)) or jaccard(query, blob) >= 0.12
 
 
 def _link_claim(db: Session, job: ResearchJob, source: Source, excerpt: str, stance: str) -> tuple[int | None, int | None]:
@@ -196,7 +212,10 @@ def run_research_job(job_id: int, transport=None) -> None:
         _event(db, job, 5, "Searching public records", "Searching official, archival, statistical, and scholarly catalogs.")
         db.commit()
 
-        queries = [("question", job.query), ("contradicting", contradict_query(job.query))]
+        search_query = job.query
+        if search_query.lower().startswith("new point, not yet researched:"):
+            search_query = search_query.split(":", 1)[1].strip() or job.query
+        queries = [("question", search_query), ("contradicting", contradict_query(search_query))]
         searches = []
         hits: list[tuple[str, CatalogHit]] = []
         seen = set()
@@ -248,13 +267,13 @@ def run_research_job(job_id: int, transport=None) -> None:
             job = db.get(ResearchJob, job_id)
             if job is None or job.status == ResearchJobStatus.cancelled:
                 return
-            if not _relevant(job.query, hit):
+            if not _relevant(search_query, hit):
                 continue
             text, retrieved_from = _fetch_text(client, hit)
-            excerpt = verbatim_excerpt(text, job.query) if text else None
+            excerpt = verbatim_excerpt(text, search_query) if text else None
             excerpt_note = None
             if excerpt:
-                grounded = grounded_quote(excerpt, job.query)
+                grounded = grounded_quote(excerpt, search_query)
                 if grounded is None:
                     excerpt_note = "A model reply was discarded because it was not a quote from the retrieved source."
                     excerpt = verbatim_excerpt(text, job.query)
@@ -264,7 +283,7 @@ def run_research_job(job_id: int, transport=None) -> None:
                 excerpt_note = "The retrieved text had no sentence that could be quoted."
             else:
                 excerpt_note = "The source text was not accessible. The catalog listing is stored, and no passage was invented."
-            stance, overlap = stance_for(job.query, excerpt, hit.title)
+            stance, overlap = stance_for(search_query, excerpt, hit.title)
             if direction == "contradicting" and stance == "supports" and overlap < 0.35:
                 stance = "contextualizes"
             source = _source_for_hit(db, hit)
@@ -296,7 +315,7 @@ def run_research_job(job_id: int, transport=None) -> None:
                 claim_evidence_id=link_id,
                 catalog=hit.catalog,
                 catalog_label=hit.catalog_label,
-                query=job.query if direction == "question" else contradict_query(job.query),
+                query=search_query if direction == "question" else contradict_query(search_query),
                 title=hit.title[:500],
                 url=hit.url,
                 identifier=hit.identifier,

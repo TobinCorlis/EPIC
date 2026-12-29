@@ -258,7 +258,12 @@ def test_library_reuse_skips_settled_question_and_researches_new_point():
     assert omitted["library_point_status"] == "new point, not yet researched"
     new_jobs = _jobs(subject_type="claim", subject_id=omitted["id"])
     assert new_jobs
-    _run(new_jobs[0].id, ResearchTransport(hits=[CONTRA_HIT]))
+    _run(new_jobs[0].id, ResearchTransport(hits=[{
+        "title": "Later audit of the agency figures",
+        "url": "https://example.gov/later-audit",
+        "text": "A later audit found a second figure that the earlier table never discussed.",
+        "kind": "government_record",
+    }]))
     report = client.get(f"/claims/{omitted['id']}/research").json()
     assert report["latest"]["findings"]
 
