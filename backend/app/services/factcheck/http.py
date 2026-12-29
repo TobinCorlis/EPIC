@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.clock import utcnow
 from app.core.config import settings
@@ -150,7 +150,7 @@ class HttpxTransport:
             row.fetched_at = utcnow()
             row.expires_at = utcnow() + timedelta(hours=settings.factcheck_cache_hours)
             commit_with_retry(db)
-        except (OperationalError, Exception):
+        except (OperationalError, IntegrityError):
             db.rollback()
         finally:
             db.close()

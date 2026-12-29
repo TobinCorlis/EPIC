@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     factcheck_lead_min_overlap: float = 0.25
     factcheck_lead_limit: int = 3
     research_auto_run: bool = True
-    research_hit_limit: int = 3
+    research_hit_limit: int = 5
     research_web_search_url: str = ""
     research_web_search_api_key: str = ""
     research_llm_base_url: str = ""

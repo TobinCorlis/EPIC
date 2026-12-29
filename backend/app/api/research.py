@@ -56,15 +56,7 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
         .all()
     )
     kind_rank = {"primary_law": 0, "government_record": 1, "official_data": 2, "archival": 3, "peer_reviewed": 4, "unknown": 5}
-    def _answer_rank(row: ResearchFinding) -> int:
-        blob = f"{row.excerpt or ''} {row.answer_given or ''}".casefold()
-        if "1787" in blob or "eighty-seven" in blob or "eighty seven" in blob:
-            return 0
-        if row.stance in {"supports", "contradicts", "answers"}:
-            return 1
-        return 2
-
-    findings.sort(key=lambda row: (_answer_rank(row), -(row.overlap_score or 0), kind_rank.get(row.source_kind, 9), row.id))
+    findings.sort(key=lambda row: (-(row.overlap_score or 0), kind_rank.get(row.source_kind, 9), row.id))
     searched = [row for row in searches if row.status in {"ok", "empty", "failed"}]
     failed = [row for row in searches if row.status == "failed"]
     unset = [row for row in searches if row.status == "not_set_up"]

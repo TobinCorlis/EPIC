@@ -543,42 +543,40 @@ def search_govinfo(transport, query: str, direction: str) -> CatalogResult | Non
     return _ok("govinfo", label, query, direction, url, response, hits)
 
 
-def search_national_archives(transport, query: str, direction: str) -> CatalogResult | None:
-    folded = query.casefold()
-    pages = []
-    if "constitution" in folded:
-        pages.append(("Constitution of the United States", "https://www.archives.gov/founding-docs/constitution-transcript"))
-    if "declaration" in folded and "independence" in folded:
-        pages.append(("Declaration of Independence", "https://www.archives.gov/founding-docs/declaration-transcript"))
-    if "bill of rights" in folded:
-        pages.append(("Bill of Rights", "https://www.archives.gov/founding-docs/bill-of-rights-transcript"))
-    if not pages:
-        return None
-    label = "National Archives founding documents"
+def search_sec_edgar(transport, query: str, direction: str) -> CatalogResult:
+    label = "SEC EDGAR filings"
+    url = "https://efts.sec.gov/LATEST/search-index?" + urlencode({"q": query, "forms": "10-K,10-Q,8-K"})
+    response = transport.request("GET", url, headers={"User-Agent": "EPIC-research/1.0 (mailto:factcheck@epic.local)"})
+    payload = _loads(response)
+    if response.error or response.status is None or response.status >= 400 or not isinstance(payload, dict):
+        return _failed("sec_edgar", label, query, direction, url, response, response.error or f"SEC EDGAR returned HTTP {response.status}")
     hits = []
-    last = None
-    request_url = pages[0][1]
-    for title, url in pages:
-        response = transport.request("GET", url)
-        last = response
-        request_url = url
-        if response.error or response.status is None or response.status >= 400:
-            return _failed("national_archives", label, query, direction, url, response, response.error or f"National Archives returned HTTP {response.status}")
-        from app.services.factcheck.text import extract_text
-
-        text = extract_text(response.body, response.content_type) or ""
+    for item in ((payload.get("hits") or {}).get("hits") or [])[:_limit()]:
+        source = item.get("_source") if isinstance(item, dict) else None
+        if not isinstance(source, dict):
+            continue
+        names = source.get("display_names") or []
+        title = names[0] if names else source.get("file_description")
+        adsh = str(source.get("adsh") or "")
+        cik = str((source.get("ciks") or [""])[0]).lstrip("0")
+        file_id = str(item.get("_id") or "")
+        filename = file_id.split(":", 1)[1] if ":" in file_id else ""
+        if not title or not adsh or not cik or not filename:
+            continue
+        filing = f"https://www.sec.gov/Archives/edgar/data/{cik}/{adsh.replace('-', '')}/{filename}"
         hits.append(CatalogHit(
-            catalog="national_archives",
+            catalog="sec_edgar",
             catalog_label=label,
-            title=title,
-            url=url,
-            identifier=url,
-            snippet=text if text.strip() else None,
-            publisher="National Archives",
-            source_kind="primary_law",
+            title=str(title)[:500],
+            url=filing,
+            identifier=adsh,
+            snippet=source.get("file_description"),
+            publisher="U.S. Securities and Exchange Commission",
+            year=_year(source.get("file_date")),
+            source_kind="government_record",
             retrieved_from=url,
         ))
-    return _ok("national_archives", label, query, direction, request_url, last, hits)
+    return _ok("sec_edgar", label, query, direction, url, response, hits)
 
 
 def fetch_loc_text(transport, item_url: str) -> tuple[str | None, str | None]:
@@ -651,7 +649,7 @@ def search_web(transport, query: str, direction: str) -> CatalogResult | None:
 
 
 CATALOG_SEARCHERS = (
-    search_national_archives,
+    search_sec_edgar,
     search_federal_register,
     search_courtlistener,
     search_datagov,

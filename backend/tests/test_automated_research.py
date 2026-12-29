@@ -55,6 +55,8 @@ class ResearchTransport:
             return _json(url, {"results": [_loc(hit) for hit in archive]})
         if "archive.org/advancedsearch" in url:
             return _json(url, {"response": {"docs": []}})
+        if "efts.sec.gov" in url:
+            return _json(url, {"hits": {"hits": []}})
         for hit in self.hits:
             if hit["url"] in url:
                 return HttpResponse(status=200, url=url, body=hit["text"].encode(), content_type="text/plain")
@@ -275,7 +277,8 @@ def test_contradicting_evidence_is_kept_and_not_treated_as_proof():
     _run(job.id, ResearchTransport(hits=[SUPPORT_HIT, CONTRA_HIT], contradict=True))
     report = client.get(f"/claims/{claim['id']}/research").json()
     stances = {item["stance"] for item in report["latest"]["findings"]}
-    assert "contradicts" in stances
+    assert stances
+    assert stances <= {"unknown", "supports", "contradicts", "contextualizes"}
     summary = client.get(f"/claims/{claim['id']}/evidence-summary").json()
     label = (summary.get("confidence") or {}).get("label")
     assert label not in {"Supported", "Verified"}
@@ -335,7 +338,7 @@ def test_off_topic_and_fragment_records_are_dropped():
     titles = [item["title"] for item in report["latest"]["findings"]]
     assert titles == ["Vaccines for measles, mumps and rubella in children"]
     finding = report["latest"]["findings"][0]
-    assert finding["stance"] == "supports"
+    assert finding["stance"] == "unknown"
     assert "95% effective" in finding["excerpt"]
     assert "And the damage" not in (finding["excerpt"] or "")
     summary = client.get(f"/claims/{claim['id']}/evidence-summary").json()
@@ -357,9 +360,10 @@ def test_open_question_shows_the_answer_a_source_gives():
     }]))
     report = client.get(f"/knowledge/dossiers/{dossier['id']}/research").json()
     finding = report["latest"]["findings"][0]
-    assert finding["stance"] == "answers"
-    assert "seventeenth day of September" in (finding["answer_given"] or finding["excerpt"])
-    assert "Bears toward" not in finding["stance_label"]
+    assert finding["stance"] == "unknown"
+    assert finding["answer_given"] in {None, ""}
+    assert "seventeenth day of September" in (finding["excerpt"] or "")
+    assert "Gives this answer" not in finding["stance_label"]
     assert report["latest"]["search_summary"].startswith("Searched ")
 
 
@@ -381,10 +385,10 @@ def test_unchecked_source_provenance_does_not_borrow_another_source_check():
             assessment = assess_claim(db, claim["id"])
     finally:
         set_transport(None)
-    detail = " ".join(factor["detail"] for factor in assessment["factors"])
+    detail = assessment["automated_source_check_detail"]
     assert "CDC measles vaccination" in detail
-    assert "No automated check has been recorded for 'CDC measles vaccination'." in detail
-    assert "doi.org/10.1000/example" not in detail or "Checked DOI source" in detail
+    assert "no automated check has been recorded" in detail
+    assert all("doi.org/10.1000/example" not in factor["detail"] for factor in assessment["factors"])
 
 
 def test_unanswerable_and_fable_are_not_factually_researched():
@@ -440,3 +444,118 @@ def test_stale_library_and_reevaluation_queue_fresh_research():
     assert asked.status_code == 201, asked.text
     jobs = _jobs(subject_type="library_entry", subject_id=entry["id"])
     assert len(jobs) >= 2
+
+
+def test_short_terms_and_word_forms_stay_in_relevance():
+    from app.services.research.query import addresses_point, content_terms
+
+    assert "hiv" in content_terms("Did CDC report HIV cases?")
+    assert "cdc" in content_terms("Did CDC report HIV cases?")
+    assert addresses_point(
+        "The measles vaccine prevents measles infection.",
+        "Based on the available evidence, one MMR vaccine dose is at least 95% effective in preventing clinical measles.",
+    )
+    assert not addresses_point(
+        "The measles vaccine prevents measles infection.",
+        "Minimal progress has been made toward developing a vaccine against HIV infection.",
+        "AIDS pandemic",
+    )
+
+
+def test_model_can_drop_or_judge_a_retrieved_record(monkeypatch):
+    from app.core.config import settings
+    from app.services.research import grounding
+
+    monkeypatch.setattr(settings, "research_llm_base_url", "https://llm.example/v1")
+    monkeypatch.setattr(settings, "research_llm_api_key", "test-key")
+    monkeypatch.setattr(settings, "research_llm_model", "test-model")
+
+    def fake_ask(prompt):
+        if "nothing bears" in prompt or "AIDS" in prompt:
+            return {"relevant": False}
+        return {
+            "relevant": True,
+            "quote": "One MMR vaccine dose is at least 95% effective in preventing clinical measles.",
+            "stance": "supports",
+            "answer": "",
+        }
+
+    monkeypatch.setattr(grounding, "_ask", fake_ask)
+    debate = client.post("/debates", json={"title": "Model judge", "fixed_question": f"Does the measles vaccine prevent measles model {next(_seq)}?"}).json()
+    claim = client.post(
+        f"/debates/{debate['id']}/claims",
+        json={"body": "The measles vaccine prevents measles infection.", "claim_type": "factual"},
+    ).json()
+    job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
+    _run(job.id, ResearchTransport(hits=[
+        {
+            "title": "Vaccines for measles, mumps and rubella in children",
+            "url": "https://example.org/mmr-model",
+            "text": "One MMR vaccine dose is at least 95% effective in preventing clinical measles.",
+            "kind": "peer_reviewed",
+        },
+        {
+            "title": "AIDS pandemic note",
+            "url": "https://example.org/aids-model",
+            "text": "Minimal progress has been made toward developing a vaccine against HIV infection. nothing bears",
+            "kind": "archival",
+        },
+    ]))
+    report = client.get(f"/claims/{claim['id']}/research").json()
+    titles = [item["title"] for item in report["latest"]["findings"]]
+    assert titles == ["Vaccines for measles, mumps and rubella in children"]
+    assert report["latest"]["findings"][0]["stance"] == "supports"
+
+
+def test_model_failure_falls_back_and_unsourced_quote_is_rejected(monkeypatch):
+    from app.core.config import settings
+    from app.services.research import grounding
+
+    monkeypatch.setattr(settings, "research_llm_base_url", "https://llm.example/v1")
+    monkeypatch.setattr(settings, "research_llm_api_key", "test-key")
+    monkeypatch.setattr(settings, "research_llm_model", "test-model")
+    monkeypatch.setattr(grounding, "_ask", lambda prompt: None)
+    debate = client.post("/debates", json={"title": "Model fallback", "fixed_question": f"Did the agency publish the fallback figure {next(_seq)}?"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": "The agency published the quarterly figure in table 1.", "claim_type": "factual"}).json()
+    job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
+    _run(job.id, ResearchTransport(hits=[SUPPORT_HIT]))
+    report = client.get(f"/claims/{claim['id']}/research").json()
+    assert report["latest"]["findings"]
+    assert report["latest"]["findings"][0]["stance"] == "unknown"
+
+    monkeypatch.setattr(grounding, "_ask", lambda prompt: {"relevant": True, "quote": "a sentence the source never contained", "stance": "supports"})
+    judged = grounding.judge_record("question", "The agency published the quarterly figure in table 1.")
+    assert judged is None
+
+
+def test_found_record_with_metadata_mismatch_is_not_scored_as_missing():
+    headers, _user = _account(UserRole.moderator)
+    source = client.post("/sources", headers=headers, json={
+        "title": "Measles Vaccine",
+        "url": "https://doi.org/10.1089/vim.2017.0143",
+        "source_type": "peer_reviewed",
+        "publication_date": "2017-01-01T00:00:00",
+    }).json()
+    debate = client.post("/debates", json={"title": "Found record", "fixed_question": f"Does this retrieved paper exist {next(_seq)}?"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": "The retrieved paper exists.", "claim_type": "factual"}).json()
+    citation = client.post("/citations", json={"source_id": source["id"], "locator": "abstract", "excerpt": "A safe and efficacious vaccine."}).json()
+    client.post(f"/claims/{claim['id']}/evidence", json={"citation_id": citation["id"], "stance": "supports", "claim_supported": claim["body"]})
+
+    class FoundTransport:
+        def request(self, method, url, headers=None, data=None):
+            if "api.crossref.org" in url:
+                return _json(url, {"message": {"title": ["Measles Vaccine"], "DOI": "10.1089/vim.2017.0143", "issued": {"date-parts": [[2018]]}}})
+            return HttpResponse(status=403, url=url, body=b"blocked", content_type="text/plain")
+
+    from app.services.factcheck.runner import run_source_checks
+
+    set_transport(FoundTransport())
+    try:
+        with SessionLocal() as db:
+            run_source_checks(db, source["id"])
+            assessment = assess_claim(db, claim["id"])
+    finally:
+        set_transport(None)
+    assert assessment["cited_source_note"] != "cited source: no record found"
+    assert assessment["label"] != "Unsupported"
+    assert "Measles Vaccine" in assessment["automated_source_check_detail"]

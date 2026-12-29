@@ -138,15 +138,25 @@ def describe_sources(db: Session, source_ids: list[int]) -> tuple[str, str]:
         status, detail = "not_checked", NOT_CHECKED_DETAIL
     if any(automated_record_found(db, source_id) for source_id in source_ids):
         detail = f"automated check. {detail}"
-    lines = []
+    notes = []
     for source_id in source_ids:
-        line = provenance_line(db, source_id)
-        if line:
-            lines.append(f"Source {source_id}: {line}")
+        from app.models.evidence import Source
+
+        source = db.get(Source, source_id)
+        title = source.title if source is not None else f"source {source_id}"
+        found = findability_for_source(db, source_id)
+        if found == "found":
+            notes.append(f"'{title}': a lookup found this source.")
+        elif found == "not_findable":
+            notes.append(f"'{title}': a lookup did not find this source.")
+        elif found == "check_failed":
+            notes.append(f"'{title}': the lookup failed or the page could not be read.")
+        elif found == "low_confidence":
+            notes.append(f"'{title}': the title match was too weak to confirm.")
         else:
-            lines.append(f"Source {source_id}: no automated check has been recorded.")
-    if lines:
-        detail = f"{detail} {' '.join(lines)}"
+            notes.append(f"'{title}': no automated check has been recorded.")
+    if notes:
+        detail = f"{detail} {' '.join(notes)}"
     return status, detail
 
 

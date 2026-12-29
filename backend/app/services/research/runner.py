@@ -24,7 +24,7 @@ from app.services.factcheck.status import findability_for_source
 from app.services.factcheck.text import extract_text
 from app.services.research.catalogs import PRIMARY_KINDS, CatalogHit, fetch_loc_text, search_catalogs
 from app.services.research.excerpt import answer_given, bearing_passage, direction_for, scope_note
-from app.services.research.grounding import grounded_quote
+from app.services.research.grounding import judge_record, model_configured, model_queries
 from app.services.research.query import addresses_point, counter_query, is_open_question, subject_query
 
 BLOCKED_MARKERS = (
@@ -212,7 +212,10 @@ def run_research_job(job_id: int, transport=None) -> None:
         search_query = subject_query(point)
         open_question = is_open_question(point)
         queries = [("question", search_query)]
-        if not open_question:
+        modeled = model_queries(point) if model_configured() else None
+        if modeled:
+            queries = [("question", query) for query in modeled]
+        elif not open_question:
             queries.append(("contradicting", counter_query(point)))
         searches = []
         hits: list[tuple[str, CatalogHit]] = []
@@ -228,9 +231,12 @@ def run_research_job(job_id: int, transport=None) -> None:
                 db.commit()
                 for hit in result.hits:
                     key = (hit.url or hit.identifier or hit.title).casefold()
-                    if key in seen:
+                    title_key = " ".join((hit.title or "").casefold().split())
+                    if key in seen or (title_key and title_key in seen):
                         continue
                     seen.add(key)
+                    if title_key:
+                        seen.add(title_key)
                     hits.append((direction, hit))
 
         job = db.get(ResearchJob, job_id)
@@ -266,18 +272,27 @@ def run_research_job(job_id: int, transport=None) -> None:
             if job is None or job.status == ResearchJobStatus.cancelled:
                 return
             text, retrieved_from = _fetch_text(client, hit)
-            excerpt = bearing_passage(text, point, title=hit.title) if text else None
-            if excerpt:
-                grounded = grounded_quote(excerpt, point)
-                if grounded is None:
-                    excerpt = bearing_passage(text, point, title=hit.title)
-                elif addresses_point(point, grounded, hit.title):
-                    excerpt = grounded
-            if not excerpt or not addresses_point(point, excerpt, hit.title):
+            excerpt = None
+            stance = "unknown"
+            given = None
+            judged = judge_record(point, text, hit.title) if text and model_configured() else None
+            if judged is not None and not judged.get("relevant"):
                 continue
-            if open_question and not answer_given(point, excerpt):
+            if judged is not None and judged.get("quote"):
+                excerpt = judged["quote"]
+                stance = judged.get("stance") or "unknown"
+                if open_question and stance == "answers":
+                    given = judged.get("answer") or excerpt
+                elif stance == "answers":
+                    stance = "unknown"
+            else:
+                excerpt = bearing_passage(text, point, title=hit.title) if text else None
+                stance, _overlap = direction_for(point, excerpt, hit.title)
+            if not excerpt or excerpt not in (text or "") and excerpt not in " ".join((text or "").split()):
                 continue
-            stance, overlap = direction_for(point, excerpt, hit.title)
+            if judged is None and not addresses_point(point, excerpt, hit.title):
+                continue
+            overlap = direction_for(point, excerpt, hit.title)[1]
             source = _source_for_hit(db, hit)
             if job.dossier_id:
                 already = (
@@ -313,7 +328,7 @@ def run_research_job(job_id: int, transport=None) -> None:
                 identifier=hit.identifier,
                 excerpt=excerpt,
                 excerpt_note=None,
-                answer_given=answer_given(point, excerpt),
+                answer_given=given,
                 stance=stance,
                 overlap_score=overlap,
                 source_kind=hit.source_kind if excerpt else "unknown",

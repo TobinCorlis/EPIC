@@ -14,9 +14,11 @@ const IMPLEMENTATION = {not_implemented: 'search was not run', 'deterministic-lo
 const RESEARCH_STATUS = {queued: 'Waiting to search', running: 'Searching public records', completed: 'Search finished', failed: 'Search failed', cancelled: 'Search cancelled', not_implemented: 'Search was not run'};
 function readableDate(value) {
   if (!value) return '';
-  const parsed = new Date(String(value).includes('T') || String(value).endsWith('Z') ? value : String(value).replace(' ', 'T') + 'Z');
-  if (Number.isNaN(parsed.getTime())) return String(value);
-  return parsed.toLocaleString();
+  const raw = String(value);
+  const stamped = /Z$|[+-]\d\d:\d\d$/.test(raw) ? raw : raw.replace(' ', 'T') + 'Z';
+  const parsed = new Date(stamped);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleString(undefined, {timeZoneName: 'short'});
 }
 const PARTICIPANT_ROLES = {debater: 'Debater', moderator: 'Moderator', observer: 'Observer'};
 const PARTICIPANT_SIDES = {affirmative: 'Affirmative', negative: 'Negative', neutral: 'Neutral'};
