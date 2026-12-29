@@ -2,8 +2,7 @@
 
 A match requires the question text and the user-entered scope fields. A near
 text match with a different scope is a different question. A stale entry is
-not served as the current answer. Automated research of a new point stays on
-the research-job path and is not implemented.
+not served as the current answer. A new point is queued for an evidence search.
 """
 from __future__ import annotations
 
@@ -352,9 +351,7 @@ def annotate_point(db: Session, subject, *, claim_id: int | None = None, argumen
     if point is None:
         return
     if point.status == NEW_POINT:
-        subject.library_notice = (
-            "New point, not yet researched. Automated research is not implemented."
-        )
+        subject.library_notice = "New point. EPIC is searching for evidence on this point."
     elif point.status == "covered":
         subject.library_notice = (
             f"This point is already covered by library entry {point.entry_id}, "
@@ -457,6 +454,12 @@ def consider_text(
         query=f"{NEW_POINT}: {body}",
         status=ResearchJobStatus.queued,
         current_step="Queued",
+        subject_type="claim" if claim_id is not None else "argument_node",
+        subject_id=claim_id if claim_id is not None else argument_node_id,
+        debate_id=debate.id,
+        claim_id=claim_id,
+        argument_node_id=argument_node_id,
+        library_entry_id=entry.id,
     )
     db.add(job)
     db.flush()
@@ -464,7 +467,7 @@ def consider_text(
         job_id=job.id,
         progress_percent=0,
         step="Queued",
-        message="New point, not yet researched. Automated research is not implemented.",
+        message="New point. Evidence search queued.",
     ))
     db.add(LibraryPoint(
         entry_id=entry.id,

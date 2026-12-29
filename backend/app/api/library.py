@@ -44,6 +44,7 @@ from app.services.reference_library import (
     resolve_point,
     search_entries,
 )
+from app.services.research.trigger import queue_for_library_entry, queue_for_reevaluation
 from app.services.research_worker import enqueue_research_job
 
 router = APIRouter(prefix="/library", tags=["library"])
@@ -173,7 +174,9 @@ def post_entry(
     user: User = Depends(require_authenticated),
 ):
     entry = _guard(lambda: create_entry(db, user.id, payload))
+    job_ids = queue_for_library_entry(db, entry, payload.facts)
     db.commit()
+    enqueue_after(job_ids)
     db.refresh(entry)
     return _read_entry(db, entry)
 
@@ -209,7 +212,9 @@ def request_entry_reevaluation(
         new_source_id=payload.new_source_id,
         entry=entry,
     ))
+    job_ids = queue_for_reevaluation(db, request)
     db.commit()
+    enqueue_after(job_ids)
     db.refresh(request)
     return request
 
@@ -235,7 +240,9 @@ def request_claim_reevaluation(
         knowledge_claim=knowledge,
         claim=claim,
     ))
+    job_ids = queue_for_reevaluation(db, request)
     db.commit()
+    enqueue_after(job_ids)
     db.refresh(request)
     return request
 

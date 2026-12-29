@@ -34,7 +34,9 @@ from app.schemas.knowledge import (
     ResearchJobUpdate,
 )
 from app.services.knowledge_matching import compare_claims, fingerprint_claim, normalize_claim
+from app.services.research.trigger import queue_for_dossier, queue_for_knowledge_claim
 from app.services.research_worker import enqueue_research_job
+from app.api.library import enqueue_after
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -55,10 +57,13 @@ def create_dossier(
     dossier = TopicDossier(**payload.model_dump())
     db.add(dossier)
     try:
+        db.flush()
+        job_ids = queue_for_dossier(db, dossier)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="A dossier with this title already exists") from exc
+    enqueue_after(job_ids)
     db.refresh(dossier)
     return dossier
 
@@ -133,7 +138,9 @@ def add_knowledge_claim(
                 similarity_score=result.similarity,
                 reason=result.reason,
             ))
+    job_ids = queue_for_knowledge_claim(db, item)
     db.commit()
+    enqueue_after(job_ids)
     db.refresh(item)
     return item
 
@@ -215,6 +222,7 @@ def create_research_job(
     db.add(ResearchJobEvent(job_id=job.id, progress_percent=0, step="Queued", message="Research job created"))
     db.commit()
     db.refresh(job)
+    enqueue_research_job(job.id)
     return job
 
 
@@ -255,8 +263,8 @@ def update_research_job(
         raise HTTPException(
             status_code=409,
             detail=(
-                "Automated research is not implemented. A job cannot be marked complete, "
-                "advanced, or given a result summary. A moderator may cancel it."
+                "A job cannot be marked complete, advanced, or given a result summary by hand. "
+                "The worker records completion only after a search actually runs. A moderator may cancel it."
             ),
         )
     job.status = ResearchJobStatus.cancelled

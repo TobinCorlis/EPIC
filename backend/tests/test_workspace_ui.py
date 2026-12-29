@@ -33,14 +33,16 @@ def test_workspace_markup_exposes_the_recorded_controls():
     assert "Answer:" in script and "Status:" in script
     assert "Open entry" in script
     assert "Open library entry" in script
-    assert "New points, not yet researched" in script
+    assert "New points" in script
+    assert "What the source says" in script
+    assert "Sources searched" in script
     assert "Configure room" in page
     assert "The debate owner, a moderator, or an administrator configures this room." in page
     assert 'aria-selected' in page
     assert "Confidence:" in script
     assert "unknown" in script
     assert "Status history" in script
-    assert "not implemented" in script
+    assert "search was not run" in script
     for needle in ("Request re-evaluation", "library-intro", "library-banner", "Configure room"):
         assert needle in served.text or needle in script
     match = re.search(r"\.library-intro\{[^}]*color:(#[0-9a-fA-F]{6})", styles)

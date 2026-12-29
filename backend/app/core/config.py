@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     referee_llm_api_key: str = ""
     referee_llm_model: str = ""
     factcheck_contact_email: str = "factcheck@epic.local"
-    factcheck_timeout_seconds: float = 10.0
+    factcheck_timeout_seconds: float = 20.0
     factcheck_retries: int = 2
     factcheck_min_interval_seconds: float = 1.0
     factcheck_cache_hours: int = 24
@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     support_score_threshold: float = 0.6
     factcheck_lead_min_overlap: float = 0.25
     factcheck_lead_limit: int = 3
+    research_auto_run: bool = True
+    research_hit_limit: int = 3
+    research_web_search_url: str = ""
+    research_web_search_api_key: str = ""
+    research_llm_base_url: str = ""
+    research_llm_api_key: str = ""
+    research_llm_model: str = ""
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @field_validator("allowed_origins", "trusted_hosts", mode="before")

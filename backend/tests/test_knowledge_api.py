@@ -120,7 +120,7 @@ def test_staff_cannot_fabricate_research_completion():
         },
     )
     assert blocked.status_code == 409
-    assert "not implemented" in blocked.json()["detail"]
+    assert "cannot be marked complete" in blocked.json()["detail"]
     stored = client.get(f"/knowledge/jobs/{job_id}").json()
     assert stored["status"] == "queued"
     assert stored["result_summary"] is None

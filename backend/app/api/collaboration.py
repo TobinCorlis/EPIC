@@ -18,6 +18,8 @@ from app.schemas.argument import ParticipantRead
 from app.schemas.collaboration import DebateEventRead, InvitationAccept, InvitationCreate, InvitationRead, TurnCreate, TurnRead, RoomStateRead, RoomConfigure, TurnPreview, TurnAnalysisRead, ModerationReviewRead, ModerationDecision
 from app.services.realtime import event_dict, manager, record_event
 from app.services.turn_moderation import analyze_turn
+from app.services.research.trigger import queue_for_turn
+from app.api.library import enqueue_after
 from app.core.clock import utcnow
 
 router = APIRouter(tags=["collaboration"])
@@ -292,9 +294,12 @@ def decide_moderation_review(review_id: int, payload: ModerationDecision, db: Se
         db.add(turn); db.flush()
         record_event(db, review.debate_id, "turn.moderator_approved", {"turn_id": turn.id, "review_id": review.id, "participant_id": review.participant_id}, user.id)
         advance_state(db, state)
+        job_ids = queue_for_turn(db, debate, turn)
     else:
         record_event(db, review.debate_id, "turn.moderator_rejected", {"review_id": review.id, "participant_id": review.participant_id}, user.id)
+        job_ids = []
     db.commit(); db.refresh(review)
+    enqueue_after(job_ids)
     return ModerationReviewRead(**review_dict(review))
 
 
@@ -331,7 +336,9 @@ def submit_turn(debate_id: int, payload: TurnCreate, db: Session = Depends(get_d
     record_event(db, debate_id, "turn.submitted", {"turn_id": turn.id, "participant_id": participant.id, "sequence_number": turn.sequence_number, "body": turn.body}, user.id)
     advance_state(db, state)
     record_event(db, debate_id, "turn.advanced", {"current_participant_id": state.current_participant_id, "turn_sequence": state.turn_sequence}, user.id)
+    job_ids = queue_for_turn(db, debate, turn)
     db.commit(); db.refresh(turn)
+    enqueue_after(job_ids)
     return turn
 
 

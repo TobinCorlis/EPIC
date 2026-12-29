@@ -51,18 +51,33 @@ def test_session_lifetime_follows_session_hours():
 
 def test_database_backed_worker_claims_and_completes_job():
     db = SessionLocal()
+    for queued in db.query(ResearchJob).filter(ResearchJob.status == ResearchJobStatus.queued).all():
+        queued.status = ResearchJobStatus.cancelled
     job = ResearchJob(query="durable worker test")
     db.add(job); db.commit(); job_id = job.id; db.close()
 
     claimed = claim_next_job("test-worker")
     assert claimed == job_id
-    process_job(job_id, delay=0)
+    from app.services.factcheck.http import HttpResponse, set_transport
+
+    class EmptyTransport:
+        def request(self, method, url, headers=None, data=None):
+            if "esearch.fcgi" in url:
+                return HttpResponse(status=200, url=url, body=b'{"esearchresult":{"idlist":[]}}', content_type="application/json")
+            body = b'{"results":[],"message":{"items":[]},"resultList":{"result":[]},"response":{"docs":[]},"documents":{},"result":{"results":[]}}'
+            return HttpResponse(status=200, url=url, body=body, content_type="application/json")
+
+    set_transport(EmptyTransport())
+    try:
+        process_job(job_id, delay=0)
+    finally:
+        set_transport(None)
 
     db = SessionLocal(); completed = db.get(ResearchJob, job_id)
-    assert completed.status == ResearchJobStatus.not_implemented
-    assert completed.progress_percent == 0
-    assert completed.result_summary is None
-    assert "not implemented" in completed.error_message
+    assert completed.status == ResearchJobStatus.completed
+    assert completed.progress_percent == 100
+    assert completed.result_summary
+    assert "no records" in completed.result_summary.lower()
     assert completed.worker_id == "test-worker"
     assert completed.attempt_count == 1
     db.close()

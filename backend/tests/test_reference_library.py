@@ -156,8 +156,12 @@ def test_omitted_point_is_the_only_new_work_and_resolution_versions_the_entry():
     )
     assert added.status_code == 201, added.text
     assert added.json()["library_point_status"] == "new point, not yet researched"
-    queries = [query for query in _job_queries() if omitted in query or covered in query]
-    assert queries == [f"new point, not yet researched: {omitted}"]
+    with SessionLocal() as db:
+        covered_jobs = db.query(ResearchJob).filter(ResearchJob.subject_type == "claim", ResearchJob.subject_id == already.json()["id"]).all()
+        omitted_jobs = db.query(ResearchJob).filter(ResearchJob.subject_type == "claim", ResearchJob.subject_id == added.json()["id"]).all()
+    assert covered_jobs == []
+    assert omitted_jobs
+    assert omitted_jobs[0].query == f"new point, not yet researched: {omitted}"
     resolved = client.post(
         f"/library/points/{added.json()['library_point_id']}/resolve",
         headers=headers,

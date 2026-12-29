@@ -134,9 +134,19 @@ class ResearchJob(Base):
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     worker_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    subject_type: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    subject_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    debate_id: Mapped[int | None] = mapped_column(ForeignKey("debates.id"), nullable=True, index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("claims.id"), nullable=True, index=True)
+    argument_node_id: Mapped[int | None] = mapped_column(ForeignKey("argument_nodes.id"), nullable=True, index=True)
+    library_entry_id: Mapped[int | None] = mapped_column(ForeignKey("reference_entries.id"), nullable=True, index=True)
+    outcome: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    searched_catalogs: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     dossier = relationship("TopicDossier", back_populates="jobs")
     events = relationship("ResearchJobEvent", back_populates="job", cascade="all, delete-orphan")
+    searches = relationship("ResearchSearch", back_populates="job", cascade="all, delete-orphan")
+    findings = relationship("ResearchFinding", back_populates="job", cascade="all, delete-orphan")
 
 
 class ResearchJobEvent(Base):

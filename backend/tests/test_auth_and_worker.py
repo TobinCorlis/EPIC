@@ -27,17 +27,31 @@ def test_automatic_research_worker_advances_job():
     created = client.post('/knowledge/jobs/auto', json={'query':'Test background research','dossier_id':None})
     assert created.status_code == 201
     job_id = created.json()['id']
-    deadline = time.time() + 2
-    current = None
-    while time.time() < deadline:
-        current = client.get(f'/knowledge/jobs/{job_id}').json()
-        if current['status'] == 'not_implemented':
-            break
-        time.sleep(.04)
-    assert current['status'] == 'not_implemented'
-    assert current['progress_percent'] == 0
-    assert current['result_summary'] is None
-    assert 'not implemented' in current['error_message'].lower()
+    current = client.get(f'/knowledge/jobs/{job_id}').json()
+    assert current['status'] == 'queued'
+    from app.services.factcheck.http import HttpResponse, set_transport
+    from app.services.research_worker import process_job
+
+    class EmptyTransport:
+        def request(self, method, url, headers=None, data=None):
+            if 'esearch.fcgi' in url:
+                return HttpResponse(status=200, url=url, body=b'{"esearchresult":{"idlist":[]}}', content_type='application/json')
+            if 'crossref.org' in url:
+                return HttpResponse(status=200, url=url, body=b'{"message":{"items":[]}}', content_type='application/json')
+            if 'openalex.org' in url or 'europepmc' in url or 'federalregister.gov' in url or 'courtlistener.com' in url or 'data.gov' in url or 'worldbank.org' in url or 'loc.gov' in url or 'archive.org' in url:
+                body = b'{"results":[],"resultList":{"result":[]},"response":{"docs":[]},"documents":{},"result":{"results":[]}}'
+                return HttpResponse(status=200, url=url, body=body, content_type='application/json')
+            return HttpResponse(status=200, url=url, body=b'{}', content_type='application/json')
+
+    set_transport(EmptyTransport())
+    try:
+        process_job(job_id)
+    finally:
+        set_transport(None)
+    current = client.get(f'/knowledge/jobs/{job_id}').json()
+    assert current['status'] == 'completed'
+    assert current['progress_percent'] == 100
+    assert current['result_summary']
+    assert 'no records' in current['result_summary'].lower()
     events = client.get(f'/knowledge/jobs/{job_id}/events').json()
-    assert events[-1]['step'] == 'Automated research is not implemented'
-    assert all('Searching registered sources' not in event['step'] for event in events)
+    assert events[-1]['step'] == 'Search finished'

@@ -15,6 +15,7 @@ from app.schemas.debate import DebateCreate, DebateRead
 from app.services.moderation import evaluate_topic_alignment
 from app.services.reference_library import annotate_debate, annotate_point, consider_debate, consider_text
 from app.services.referee import evidence_flags
+from app.services.research.trigger import queue_for_claim, queue_for_debate
 from app.api.library import enqueue_after
 
 router = APIRouter(prefix="/debates", tags=["debates"])
@@ -33,7 +34,9 @@ def create_debate(
     consider_debate(db, debate)
     db.flush()
     annotate_debate(db, debate)
+    job_ids = queue_for_debate(db, debate)
     db.commit()
+    enqueue_after(job_ids)
     db.refresh(debate)
     annotate_debate(db, debate)
     return debate
@@ -94,6 +97,8 @@ def add_claim(
     job_ids = consider_text(db, debate, claim.body, claim_id=claim.id)
     db.flush()
     annotate_point(db, claim, claim_id=claim.id)
+    if not job_ids:
+        job_ids = queue_for_claim(db, debate, claim)
     db.commit()
     enqueue_after(job_ids)
     db.refresh(claim)

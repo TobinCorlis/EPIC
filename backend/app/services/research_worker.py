@@ -9,11 +9,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.knowledge import ResearchJob, ResearchJobEvent, ResearchJobStatus
 from app.core.clock import utcnow
-
-NOT_IMPLEMENTED_STEP = "Automated research is not implemented"
-NOT_IMPLEMENTED_MESSAGE = (
-    "Automated research is not implemented. No sources were searched and no claims were compared."
-)
+from app.services.research.runner import run_research_job
 
 
 def claim_next_job(worker_id: str) -> int | None:
@@ -49,41 +45,9 @@ def claim_next_job(worker_id: str) -> int | None:
 
 
 def process_job(job_id: int, delay: float = 0.0) -> None:
-    """Record that no automated research was performed.
-
-    The delay argument is ignored. It remains so existing callers do not
-    simulate work that this worker does not do.
-    """
+    """Run the evidence search for one claimed or queued job."""
     del delay
-    db = SessionLocal()
-    try:
-        job = db.get(ResearchJob, job_id)
-        if not job or job.status == ResearchJobStatus.cancelled:
-            return
-        job.status = ResearchJobStatus.not_implemented
-        job.progress_percent = 0
-        job.current_step = NOT_IMPLEMENTED_STEP
-        job.result_summary = None
-        job.error_message = NOT_IMPLEMENTED_MESSAGE
-        job.completed_at = None
-        db.add(ResearchJobEvent(
-            job_id=job.id,
-            progress_percent=0,
-            step=NOT_IMPLEMENTED_STEP,
-            message=NOT_IMPLEMENTED_MESSAGE,
-        ))
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        job = db.get(ResearchJob, job_id)
-        if job and job.status != ResearchJobStatus.not_implemented:
-            job.error_message = str(exc)[:2000]
-            job.status = ResearchJobStatus.failed
-            job.completed_at = None
-            db.commit()
-        raise
-    finally:
-        db.close()
+    run_research_job(job_id)
 
 
 def run_worker(once: bool = False, poll_seconds: float | None = None) -> None:
@@ -103,6 +67,8 @@ def run_worker(once: bool = False, poll_seconds: float | None = None) -> None:
 
 def enqueue_research_job(job_id: int) -> None:
     """Local convenience only; production leaves the row for the separate durable worker."""
+    if not settings.research_auto_run:
+        return
     if settings.app_env.lower() != "production":
         threading.Thread(
             target=process_job,
