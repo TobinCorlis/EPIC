@@ -34,6 +34,8 @@ BLOCKED_MARKERS = (
     "cf-browser-verification",
     "this site uses cookies",
     "unblock#handlesubmit",
+    "please log in",
+    "sign up 0 0",
 )
 GENERIC_SNIPPETS = {
     "also available in digital form.",
