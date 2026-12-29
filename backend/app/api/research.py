@@ -187,9 +187,13 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
             )
     elif reused_findings and latest is not None:
         reused_at = reused_findings[0].retrieved_at
+        if latest.status.value in {"queued", "running", "waiting"}:
+            gap_state = "EPIC linked them and is researching the gap."
+        else:
+            gap_state = "EPIC linked them and finished researching the gap."
         reuse_note = (
             "Some stored findings already address this point. "
-            "EPIC linked them and is researching the gap. "
+            f"{gap_state} "
             "This is unreviewed research, not a reviewed library answer."
         )
     payload = {
@@ -217,10 +221,12 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
                 item for item in payload["latest"]["findings"] if item["id"] in linked_ids
             ]
         seen = {item["id"] for item in payload["latest"]["findings"]}
+        seen_quotes = {(item.get("url"), item.get("excerpt")) for item in payload["latest"]["findings"]}
         for finding in reused_findings:
-            if finding.id in seen:
+            if finding.id in seen or (finding.url, finding.excerpt) in seen_quotes:
                 continue
             payload["latest"]["findings"].append(_finding_payload(finding))
+            seen_quotes.add((finding.url, finding.excerpt))
     return payload
 
 
