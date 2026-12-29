@@ -103,7 +103,15 @@ def html_to_text(raw: str) -> str:
     return cleaned
 
 
-def pdf_to_text(body: bytes) -> str | None:
+def repair_pdf_text(text: str) -> str:
+    """Join words that a PDF extractor split across a line break."""
+    cleaned = (text or "").replace("\u00ad", "").replace("\u00a0", " ")
+    cleaned = re.sub(r"(\w)-\n(\w)", r"\1\2", cleaned)
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    return cleaned
+
+
+def _pypdf_text(body: bytes) -> str | None:
     try:
         from pypdf import PdfReader
 
@@ -112,21 +120,39 @@ def pdf_to_text(body: bytes) -> str | None:
         if text.strip():
             return text
     except Exception:
-        pass
-    if shutil.which("pdftotext"):
-        try:
-            completed = subprocess.run(
-                ["pdftotext", "-", "-"],
-                input=body,
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if completed.returncode == 0 and completed.stdout.strip():
-                return completed.stdout.decode("utf-8", errors="replace")
-        except (OSError, subprocess.TimeoutExpired):
-            return None
+        return None
     return None
+
+
+def _pdftotext(body: bytes) -> str | None:
+    if not shutil.which("pdftotext"):
+        return None
+    try:
+        completed = subprocess.run(
+            ["pdftotext", "-nopgbrk", "-", "-"],
+            input=body,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode == 0 and completed.stdout.strip():
+        return completed.stdout.decode("utf-8", errors="replace")
+    return None
+
+
+def pdf_to_text(body: bytes) -> str | None:
+    candidates = []
+    for text in (_pdftotext(body), _pypdf_text(body)):
+        if text and text.strip():
+            repaired = repair_pdf_text(text)
+            if repaired not in candidates:
+                candidates.append(repaired)
+    if not candidates:
+        return None
+    # Keep both extractions when they differ so a quote present in either can be confirmed.
+    return "\n".join(candidates)
 
 
 def extract_text(body: bytes, content_type: str) -> str | None:

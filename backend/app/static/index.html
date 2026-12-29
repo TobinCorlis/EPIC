@@ -26,17 +26,18 @@
 <div class="grid">
 <section class="card"><h2>Scoring standards</h2><p class="library-intro">Credibility is judged on checkable evidence for a claim: reviewed data or method, whether the cited study exists, its correction record, and independent corroboration. A source is not down-weighted for who published it or which group they belong to. A correct sub-claim keeps its support when another conclusion from the same source is refuted. Nothing is refuted without recorded counterevidence. EPIC does not censor. An automated check that resolves an identifier, matches the entered metadata, and finds no retraction counts as the record being found. The provenance says automated check. Supported requires a score of at least 0.6 on the 0–1 scale and the evidence gate. Below that, a score above 0 is Weakly supported. The score is shown next to the label. A quote found in the source verifies attribution, not that a substantive claim is true. An attribution claim (source S says X) can reach Supported from that quote in a found, non-retracted source when the score clears 0.6. A substantive claim (X) cannot. A found source whose quoted text is absent stays below Supported and is flagged. A retraction sets the track factor to 0 and records an invalidation. A source the lookup does not find scores 0 and is Unsupported. A human Verified label still requires a moderator.</p></section>
 <section class="card"><h2>Create debate</h2><input id="debateTitle" placeholder="Debate title"><textarea id="question" placeholder="Fixed debate question"></textarea><textarea id="description" placeholder="Description"></textarea><label for="debateAnswerability">Question category</label><select id="debateAnswerability"><option value="factual">Factual</option><option value="not_factually_answerable">Not factually answerable</option></select><input id="debateAnswerabilityReason" placeholder="Reason if not factually answerable"><details><summary>Question scope (optional)</summary><input id="questionPopulation" placeholder="Population"><input id="questionTimeframe" placeholder="Timeframe"><input id="questionGeography" placeholder="Geography"><input id="questionMetric" placeholder="Metric or definition"></details><button type="button" onclick="createDebate()">Create debate</button><p id="createMsg" class="notice"></p></section>
-<section class="card"><h2>Start research</h2><input id="researchQuery" placeholder="Research question"><button type="button" onclick="startResearch()">Start background job</button><p class="library-intro">Automated research is not implemented. The job records that status instead of a completed result.</p></section>
+<section class="card"><h2>Start research</h2><input id="researchQuery" placeholder="Research question"><button type="button" onclick="startResearch()">Start background job</button><p class="library-intro">EPIC searches public records for this question, including official, legal, statistical, archival, and scholarly catalogs. A search hit is not proof.</p></section>
 </div>
 <section class="card"><h2>Debates</h2><div id="debates"></div></section>
 <section class="card" id="libraryCard">
 <h2>Reference library</h2>
-<p class="library-intro">A matching entry is reused with its recorded evidence. Keyword and question text are both searched. A stale entry is not shown as the current answer. A different entered scope is a different question. Automated research of a new point is not implemented.</p>
+<p class="library-intro">A matching entry is reused with its recorded evidence. Keyword and question text are both searched. A stale entry is not shown as the current answer. A different entered scope is a different question. A new point is searched automatically. A settled answer is reused instead of searching it again.</p>
 <div class="row"><input id="libraryQuery" placeholder="Search a question"><button type="button" class="secondary" onclick="searchLibrary()">Search</button></div>
 <div id="libraryResults"></div>
 <div id="libraryDetail"></div>
 </section>
 <section class="card"><h2>Verified knowledge claims</h2><p class="library-intro">A verified claim can be sent back for re-evaluation. The request records who asked, when, and why.</p><div id="verifiedClaims"></div></section>
+<section class="card"><h2>Topics</h2><p class="library-intro">Creating a topic starts an evidence search for that question.</p><div class="grid"><div><input id="topicTitle" placeholder="Topic title"><textarea id="topicQuestion" placeholder="Topic question"></textarea><button type="button" onclick="createTopic()">Create topic</button><p id="topicMsg" class="notice"></p></div><div id="topics"></div></div></section>
 <section class="card"><h2>Research progress</h2><div id="jobs"></div></section>
 <section class="card" id="factcheckCard"><h2>Verification queue</h2><p class="library-intro">Flagged checks and candidate counterevidence. A candidate is not linked evidence and does not change a score. A failed check is not a verification.</p><div id="factcheckQueue"></div><button type="button" class="secondary" onclick="loadFactcheckQueue()">Refresh verification queue</button></section>
 </div>
@@ -71,6 +72,7 @@
 <button type="button" class="secondary" onclick="loadEvidenceChecks()">Check recorded citations</button>
 <div id="evidenceChecks"></div>
 <div id="libraryAnswer"></div>
+<div id="debateResearch"></div>
 <div id="newPoints"></div>
 <div class="grid">
 <div>
@@ -138,6 +140,6 @@
 </section>
 </section>
 </main>
-<script src="/static/app.js?v=26"></script>
+<script src="/static/app.js?v=30"></script>
 </body>
 </html>

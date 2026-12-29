@@ -22,6 +22,7 @@ class ReferenceEntry(Base):
     reevaluation_pending: Mapped[bool] = mapped_column(Boolean, default=False)
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    match_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
 
 class ReferenceEntryVersion(Base):

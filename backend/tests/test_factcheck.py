@@ -210,7 +210,8 @@ def test_missing_doi_is_not_findable_even_when_the_tier_was_reviewed():
     assert confidence["confidence_score"] == 0
     assert confidence["cited_source_note"] == "cited source: no record found"
     assert confidence["automated_source_check"] == "not_findable"
-    assert "factcheck-v1" in confidence["factors"][0]["detail"]
+    assert "Missing paper" in confidence["automated_source_check_detail"]
+    assert "factcheck-v1" not in confidence["factors"][0]["detail"]
     stored = client.get(f"/sources/{source['id']}").json()
     assert stored["verification_status"] == "unverified"
 
@@ -618,7 +619,7 @@ def test_workspace_shows_the_verification_panel():
     assert "Re-run checks" in script
     assert "Verification queue" in page
     assert "Automated lookup of cited sources is not implemented" not in script
-    assert "app.js?v=26" in page
+    assert "app.js?v=30" in page
     assert "Earlier checks" in script
     assert "from an automated check" in script
     assert "The quoted text was not found in the accessible source text." in script

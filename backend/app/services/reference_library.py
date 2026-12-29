@@ -2,8 +2,7 @@
 
 A match requires the question text and the user-entered scope fields. A near
 text match with a different scope is a different question. A stale entry is
-not served as the current answer. Automated research of a new point stays on
-the research-job path and is not implemented.
+not served as the current answer. A new point is queued for an evidence search.
 """
 from __future__ import annotations
 
@@ -60,10 +59,9 @@ def _jaccard(left: set[str], right: set[str]) -> float:
 
 
 def questions_match(left: str, right: str) -> bool:
-    a, b = _tokens(left), _tokens(right)
-    if not a or not b:
-        return False
-    return a == b or _jaccard(a, b) >= 0.72
+    from app.services.research.match import same_question
+
+    return same_question(left, right)
 
 
 def scopes_match(entry: ReferenceEntry, population, timeframe, geography, metric) -> bool:
@@ -114,19 +112,26 @@ def latest_version(db: Session, entry_id: int) -> ReferenceEntryVersion | None:
 
 
 def find_entry(db: Session, question: str, population, timeframe, geography, metric) -> ReferenceEntry | None:
-    best = None
-    best_score = 0.0
-    asked = _tokens(question)
-    for entry in db.query(ReferenceEntry).order_by(ReferenceEntry.id).all():
-        if not scopes_match(entry, population, timeframe, geography, metric):
-            continue
-        if not questions_match(question, entry.question):
-            continue
-        score = _jaccard(asked, _tokens(entry.question))
-        if score > best_score:
-            best = entry
-            best_score = score
-    return best
+    from app.services.research.match import match_key, scope_text
+
+    key = match_key(question, scope_text(population, timeframe, geography, metric))
+    candidates = (
+        db.query(ReferenceEntry)
+        .filter(ReferenceEntry.match_key == key)
+        .order_by(ReferenceEntry.id)
+        .all()
+    )
+    if not candidates:
+        candidates = (
+            db.query(ReferenceEntry)
+            .filter(ReferenceEntry.match_key.is_(None))
+            .order_by(ReferenceEntry.id)
+            .all()
+        )
+    for entry in candidates:
+        if scopes_match(entry, population, timeframe, geography, metric) and questions_match(question, entry.question):
+            return entry
+    return None
 
 
 def search_entries(db: Session, query: str) -> list[ReferenceEntry]:
@@ -209,12 +214,18 @@ def create_entry(db: Session, user_id: int, payload) -> ReferenceEntry:
         if db.get(Source, source_id) is None:
             raise LibraryError(404, f"Source {source_id} not found")
 
+    from app.services.research.match import match_key, scope_text
+
     entry = ReferenceEntry(
         question=payload.question.strip(),
         question_population=payload.question_population,
         question_timeframe=payload.question_timeframe,
         question_geography=payload.question_geography,
         question_metric=payload.question_metric,
+        match_key=match_key(
+            payload.question.strip(),
+            scope_text(payload.question_population, payload.question_timeframe, payload.question_geography, payload.question_metric),
+        ),
     )
     db.add(entry)
     db.flush()
@@ -352,9 +363,7 @@ def annotate_point(db: Session, subject, *, claim_id: int | None = None, argumen
     if point is None:
         return
     if point.status == NEW_POINT:
-        subject.library_notice = (
-            "New point, not yet researched. Automated research is not implemented."
-        )
+        subject.library_notice = "New point. EPIC is searching for evidence on this point."
     elif point.status == "covered":
         subject.library_notice = (
             f"This point is already covered by library entry {point.entry_id}, "
@@ -375,7 +384,9 @@ def consider_debate(db: Session, debate: Debate) -> None:
     )
     if entry is None:
         return
-    served = not entry.stale
+    version = latest_version(db, entry.id)
+    settled = version is not None and version.status in {"supported", "verified"}
+    served = (not entry.stale) and settled
     db.add(ReferenceEntryDebate(entry_id=entry.id, debate_id=debate.id, served=served))
     if not served:
         debate.library_stale = True
@@ -407,7 +418,9 @@ def _matching_covered_point(db: Session, entry: ReferenceEntry, body: str) -> Li
     )
     for point in points:
         score = _jaccard(incoming, _tokens(point.body))
-        if _norm(body) == _norm(point.body) or score >= 0.5:
+        from app.services.research.match import same_question
+
+        if same_question(body, point.body):
             if score >= best_score:
                 best = point
                 best_score = score
@@ -457,6 +470,12 @@ def consider_text(
         query=f"{NEW_POINT}: {body}",
         status=ResearchJobStatus.queued,
         current_step="Queued",
+        subject_type="claim" if claim_id is not None else "argument_node",
+        subject_id=claim_id if claim_id is not None else argument_node_id,
+        debate_id=debate.id,
+        claim_id=claim_id,
+        argument_node_id=argument_node_id,
+        library_entry_id=entry.id,
     )
     db.add(job)
     db.flush()
@@ -464,7 +483,7 @@ def consider_text(
         job_id=job.id,
         progress_percent=0,
         step="Queued",
-        message="New point, not yet researched. Automated research is not implemented.",
+        message="New point. Evidence search queued.",
     ))
     db.add(LibraryPoint(
         entry_id=entry.id,

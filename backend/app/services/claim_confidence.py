@@ -178,6 +178,8 @@ def source_is_unrated(source, findability: str | None = None, confirmed: bool = 
     """The record was found, and its tier has not been reviewed."""
     if findability == "not_findable":
         return False
+    if findability == "found" and not source.source_type_reviewed:
+        return True
     if confirmed and not source.source_type_reviewed:
         return True
     return _record_status(source) == "found" and not source.source_type_reviewed
@@ -186,6 +188,8 @@ def source_is_unrated(source, findability: str | None = None, confirmed: bool = 
 def source_has_no_record(source, findability: str | None = None, confirmed: bool = False) -> bool:
     if findability == "not_findable":
         return True
+    if findability in {"found", "check_failed", "low_confidence"}:
+        return False
     if confirmed:
         return False
     status = _record_status(source)
@@ -484,11 +488,7 @@ def assess_claim(db: Session, claim_id: int) -> dict:
     automated, automated_detail = describe_sources(db, [link.citation.source.id for link in supporting])
     breakdown["automated_source_check"] = automated
     breakdown["automated_source_check_detail"] = automated_detail
-    line = next((provenance_line(db, source_id) for source_id in findability if provenance_line(db, source_id)), None)
-    if line:
-        for factor in breakdown["factors"]:
-            if line not in factor["detail"]:
-                factor["detail"] = f"{factor['detail']} {line}"
+    # Check details stay in automated_source_check_detail, once, rather than on every factor.
     attribution_verified = any(
         (quote_by.get(link.citation_id) == "quote_found" or (llm_ok and confirmed.get(link.citation.source.id)))
         and link.citation.source.id not in retracted

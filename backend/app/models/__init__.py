@@ -67,3 +67,4 @@ from app.models.correction import ClaimCorrection
 from app.models.collaboration import DebateEvent, DebateInvitation, InvitationStatus, DebateTurn, DebateRoomState, TurnModerationReview, ModerationReviewStatus
 from app.models.fable import FableCanonNote, FableLoreItem, FableMatchup, FableMove, FableParticipant, FableReasoningStep, FableRuling, FableStepLore
 from app.models.factcheck import FactcheckCache, SourceCheck, VerificationJob
+from app.models.research import ResearchFinding, ResearchSearch

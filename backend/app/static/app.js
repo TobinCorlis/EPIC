@@ -10,7 +10,16 @@ const STATUSES = {verified: 'Verified', supported: 'Supported', disputed: 'Dispu
 const RULINGS = {allowed: 'Allowed', disallowed: 'Disallowed', unverified: 'Unverified'};
 const RULED_BY = {ai: 'the referee', moderator: 'the moderator'};
 const CANON_STATUS = {primary_canon: 'Primary canon', secondary: 'Secondary', non_canon: 'Non-canon'};
-const IMPLEMENTATION = {not_implemented: 'not implemented', 'deterministic-lore': 'deterministic lore referee'};
+const IMPLEMENTATION = {not_implemented: 'search was not run', 'deterministic-lore': 'deterministic lore referee'};
+const RESEARCH_STATUS = {queued: 'Waiting to search', running: 'Searching public records', waiting: 'Waiting for the research assistant', completed: 'Search finished', failed: 'Search failed', cancelled: 'Search cancelled', not_implemented: 'Search was not run'};
+function readableDate(value) {
+  if (!value) return '';
+  const raw = String(value);
+  const stamped = /Z$|[+-]\d\d:\d\d$/.test(raw) ? raw : raw.replace(' ', 'T') + 'Z';
+  const parsed = new Date(stamped);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleString(undefined, {timeZoneName: 'short'});
+}
 const PARTICIPANT_ROLES = {debater: 'Debater', moderator: 'Moderator', observer: 'Observer'};
 const PARTICIPANT_SIDES = {affirmative: 'Affirmative', negative: 'Negative', neutral: 'Neutral'};
 const TURN_STATUSES = {completed: 'Completed', pending: 'Pending', rejected: 'Rejected', flagged: 'Flagged for review'};
@@ -288,10 +297,56 @@ async function startResearch() {
   try {
     await api('/knowledge/jobs/auto', {method: 'POST', body: JSON.stringify({query: $('researchQuery').value, dossier_id: null})});
     $('researchQuery').value = '';
-    setTimeout(refresh, 100);
+    setTimeout(refresh, 400);
   } catch (error) {
     alert(error.message);
   }
+}
+
+function researchStatusLabel(job) {
+  if (!job) return 'No search has been queued';
+  return job.status_label || RESEARCH_STATUS[job.status] || job.current_step || 'Search status unknown';
+}
+
+function renderFinding(finding) {
+  const link = finding.url ? `<a href="${esc(finding.url)}" target="_blank" rel="noopener">${esc(finding.title)}</a>` : esc(finding.title);
+  const said = finding.excerpt || 'No passage that addresses this point was available.';
+  const point = finding.point ? `<p><b>Point:</b> ${esc(finding.point)}</p>` : '';
+  return `<article class="evidence-link"><b>${link}</b><p>${esc(finding.source_kind)} · ${esc(finding.catalog)}</p>${point}<p><b>What the source says:</b> ${esc(said)}</p><p>${esc(finding.stance_label)}</p><p>Searched with: ${esc(finding.query)}</p><p>Retrieved ${esc(readableDate(finding.retrieved_at))}${finding.url ? ` · <a href="${esc(finding.url)}" target="_blank" rel="noopener">${esc(finding.url)}</a>` : ''}</p>${finding.scope_note ? `<p>${esc(finding.scope_note)}</p>` : ''}<p>A search hit is not proof. This record is not marked Verified by the search.</p></article>`;
+}
+
+function renderResearchReport(report, heading) {
+  if (!report) return '';
+  const latest = report.latest;
+  const searches = (latest?.searches || []).map(row => `<li>${esc(row.catalog)}: ${esc(row.status_label)}. Query: ${esc(row.query)}${row.error_message ? '. ' + esc(row.error_message) : ''}</li>`).join('');
+  const findings = (latest?.findings || []).map(renderFinding).join('') || '<p class="muted">No relevant records were kept for this search.</p>';
+  const summary = latest?.search_summary || 'No search summary is recorded yet.';
+  const reused = report.reuse_note ? `<p>${esc(report.reuse_note)}${report.reused_at ? ` Researched ${esc(readableDate(report.reused_at))}.` : ''}</p>` : '';
+  return `<article class="claim research-block"><h3>${esc(heading)}</h3><p><b>Research status:</b> ${esc(report.status_label || researchStatusLabel(latest))}</p>${reused}${report.skip_reason ? `<p>${esc(report.skip_reason)}</p>` : ''}${latest?.result_summary ? `<p>${esc(latest.result_summary)}</p>` : ''}<p><b>Sources searched:</b> ${esc(summary)}</p>${searches ? `<details><summary>Show each source search</summary><ul>${searches}</ul></details>` : ''}<div>${findings}</div></article>`;
+}
+
+async function createTopic() {
+  try {
+    const dossier = await api('/knowledge/dossiers', {method: 'POST', body: JSON.stringify({title: $('topicTitle').value, question: $('topicQuestion').value})});
+    $('topicTitle').value = '';
+    $('topicQuestion').value = '';
+    msg('topicMsg', 'Topic created. EPIC is searching for evidence.', true);
+    await refresh();
+    await showTopicResearch(dossier.id);
+  } catch (error) {
+    msg('topicMsg', error.message);
+  }
+}
+
+async function showTopicResearch(id) {
+  const report = await api('/knowledge/dossiers/' + id + '/research');
+  $('topics').insertAdjacentHTML('afterbegin', renderResearchReport(report, 'Topic research'));
+}
+
+async function showJobResearch(id) {
+  const report = await api('/knowledge/jobs/' + id + '/research');
+  const target = $('job-research-' + id);
+  if (target) target.innerHTML = renderResearchReport({latest: report, status_label: report.status_label, skip_reason: null}, 'Evidence found for this search');
 }
 
 async function refresh() {
@@ -305,14 +360,34 @@ async function refresh() {
       ? dashboard.debates.map(debate => `<div class="item"><b>${esc(debate.title)}</b><div>${esc(debate.fixed_question)}</div><small class="muted">${esc(debate.status)}</small><div><button type="button" data-open-debate="${debate.id}">Open workspace</button></div></div>`).join('')
       : '<p class="muted">No debates yet. Create your first debate above.</p>';
     $('jobs').innerHTML = dashboard.jobs.length
-      ? dashboard.jobs.map(job => `<div class="item"><b>${esc(job.query)}</b><div class="muted">${esc(job.current_step)} · ${esc(job.status === 'not_implemented' ? 'not implemented' : job.status)}</div><div class="bar"><i style="width:${job.progress_percent}%"></i></div></div>`).join('')
+      ? dashboard.jobs.map(job => `<div class="item"><b>${esc(job.query)}</b><div class="muted">${esc(job.current_step)} · ${esc(RESEARCH_STATUS[job.status] || job.status)}</div><div class="bar"><i style="width:${job.progress_percent}%"></i></div><div><button type="button" class="secondary" data-open-job="${job.id}">Show evidence found</button></div><div id="job-research-${job.id}"></div></div>`).join('')
       : '<p class="muted">No research jobs yet.</p>';
     refreshVerifiedClaims();
     loadFactcheckQueue();
+    loadTopics();
   } catch {
     localStorage.removeItem('epic_token');
     token = null;
     setAuth(false);
+  }
+}
+
+async function loadTopics() {
+  try {
+    const dossiers = await api('/knowledge/dossiers');
+    if (!$('topics')) return;
+    if (!dossiers.length) {
+      $('topics').innerHTML = '<p class="muted">No topics yet.</p>';
+      return;
+    }
+    const blocks = await Promise.all(dossiers.slice(0, 6).map(async dossier => {
+      let report = null;
+      try { report = await api('/knowledge/dossiers/' + dossier.id + '/research'); } catch { report = null; }
+      return `<div class="item"><b>${esc(dossier.title)}</b><div>${esc(dossier.question)}</div>${renderResearchReport(report, 'Evidence for this topic')}</div>`;
+    }));
+    $('topics').innerHTML = blocks.join('');
+  } catch {
+    if ($('topics')) $('topics').innerHTML = '<p class="muted">Topics could not be loaded.</p>';
   }
 }
 
@@ -364,14 +439,18 @@ function renderEntry(entry, back = 'results') {
 
 async function openLibrary(id) {
   const entry = await api('/library/entries/' + id);
-  $('libraryDetail').innerHTML = renderEntry(entry, 'results');
+  let research = '';
+  try { research = renderResearchReport(await api('/library/entries/' + id + '/research'), 'Evidence researched for this answer'); } catch { research = ''; }
+  $('libraryDetail').innerHTML = renderEntry(entry, 'results') + research;
   $('libraryDetail').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
 async function openLibraryInWorkspace(id) {
   const entry = await api('/library/entries/' + id);
+  let research = '';
+  try { research = renderResearchReport(await api('/library/entries/' + id + '/research'), 'Evidence researched for this answer'); } catch { research = ''; }
   $('workspaceLibrary').hidden = false;
-  $('workspaceLibrary').innerHTML = renderEntry(entry, 'debate');
+  $('workspaceLibrary').innerHTML = renderEntry(entry, 'debate') + research;
   $('workspaceLibrary').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
@@ -480,6 +559,13 @@ async function refreshClaims() {
       api(`/debates/${currentDebate.id}/arguments`),
     ]);
     await renderLibraryAttachment();
+    try {
+      const debateResearch = await api(`/debates/${currentDebate.id}/research`);
+      const claimBlocks = (debateResearch.claims || []).map(report => renderResearchReport(report, 'Evidence researched for this claim')).join('');
+      $('debateResearch').innerHTML = renderResearchReport(debateResearch.debate, 'Evidence researched for this question') + claimBlocks;
+    } catch {
+      $('debateResearch').innerHTML = '';
+    }
     const libraryClaims = currentLibraryEntry?.supporting_claims || [];
     const linkedIds = new Set(libraryClaims.map(claim => claim.id));
     const verified = new Set(nodes.filter(node => node.verification_status === 'verified' && node.claim_id).map(node => node.claim_id));
@@ -489,12 +575,14 @@ async function refreshClaims() {
       try { summary = await api(`/claims/${claim.id}/evidence-summary`); } catch { summary = null; }
       let checks = [];
       try { checks = await api(`/claims/${claim.id}/checks`); } catch { checks = []; }
+      let claimResearch = '';
+      try { claimResearch = renderResearchReport(await api(`/claims/${claim.id}/research`), 'Evidence researched for this claim'); } catch { claimResearch = ''; }
       const links = (summary?.items || []).map(item => {
         const flags = (summary.scope_flags || []).filter(flag => flag.claim_evidence_id === item.claim_evidence_id);
         return `<article class="evidence-link"><b>Evidence link #${item.claim_evidence_id} · ${esc(item.stance)}</b><p>${esc(item.source_title || 'Source not recorded')} · ${tierPhrase(item)}</p><p>${esc(item.claim_supported)}</p><p>${scopeLine(item)}</p>${flags.length ? flagBlock(flags, '') : ''}</article>`;
       }).join('');
       const roleLabel = claim.claim_role === 'attribution' ? 'Attribution claim' : 'Substantive claim';
-      return `<article class="claim"><div class="row spread"><b>Claim #${claim.id} · ${esc(claim.claim_type)} · ${esc(roleLabel)}</b>${reviewBadge(claim)}</div><p>${esc(claim.body)}</p><p>Scope: population ${esc(blank(claim.scope_population))}; timeframe ${esc(blank(claim.scope_timeframe))}; geography ${esc(blank(claim.scope_geography))}; metric ${esc(blank(claim.scope_metric))}.</p>${claim.uncertainty ? `<p><b>Uncertainty:</b> ${esc(claim.uncertainty)}</p>` : ''}${(claim.corrections || []).map(item => `<p><b>Correction:</b> ${esc(item.original_body)} → ${esc(item.corrected_body)} (${esc(item.reason)})</p>`).join('')}${historyBlock(claim.status_notes)}<p>${esc(claim.moderation_note || 'No moderation note')}</p>${claim.library_notice ? `<p><b>Library:</b> ${esc(claim.library_notice)}</p>` : ''}${linkedIds.has(claim.id) ? `<p>Linked from library entry #${currentLibraryEntry.id}. Read-only in this record. <a href="#library-entry-${currentLibraryEntry.id}" data-open-entry="${currentLibraryEntry.id}">Open library entry #${currentLibraryEntry.id}</a></p>` : ''}${summary ? `<div class="metrics"><span>${summary.citation_count} citation(s)</span><span>${tierChip(summary)}</span><span>${summary.independent_source_count} independent source(s)</span><span>${summary.citation_requirement_met ? 'Citation requirement met' : 'Citation needed'}</span></div>${confidenceBlock(summary.confidence)}${links}${flagBlock(summary.scope_flags, summary.scope_check)}` : confidenceBlock(null)}${verificationPanel(checks, claim.id)}${claim.reevaluation_pending ? '<p>Re-evaluation pending. The request form stays closed until this request is decided.</p>' : (verified.has(claim.id) ? reevaluationForm('claim', claim.id) : '')}</article>`;
+      return `<article class="claim"><div class="row spread"><b>Claim #${claim.id} · ${esc(claim.claim_type)} · ${esc(roleLabel)}</b>${reviewBadge(claim)}</div><p>${esc(claim.body)}</p><p>Scope: population ${esc(blank(claim.scope_population))}; timeframe ${esc(blank(claim.scope_timeframe))}; geography ${esc(blank(claim.scope_geography))}; metric ${esc(blank(claim.scope_metric))}.</p>${claim.uncertainty ? `<p><b>Uncertainty:</b> ${esc(claim.uncertainty)}</p>` : ''}${(claim.corrections || []).map(item => `<p><b>Correction:</b> ${esc(item.original_body)} → ${esc(item.corrected_body)} (${esc(item.reason)})</p>`).join('')}${historyBlock(claim.status_notes)}<p>${esc(claim.moderation_note || 'No moderation note')}</p>${claim.library_notice ? `<p><b>Library:</b> ${esc(claim.library_notice)}</p>` : ''}${linkedIds.has(claim.id) ? `<p>Linked from library entry #${currentLibraryEntry.id}. Read-only in this record. <a href="#library-entry-${currentLibraryEntry.id}" data-open-entry="${currentLibraryEntry.id}">Open library entry #${currentLibraryEntry.id}</a></p>` : ''}${summary ? `<div class="metrics"><span>${summary.citation_count} citation(s)</span><span>${tierChip(summary)}</span><span>${summary.independent_source_count} independent source(s)</span><span>${summary.citation_requirement_met ? 'Citation requirement met' : 'Citation needed'}</span></div>${confidenceBlock(summary.confidence)}${links}${flagBlock(summary.scope_flags, summary.scope_check)}` : confidenceBlock(null)}${verificationPanel(checks, claim.id)}${claimResearch}${claim.reevaluation_pending ? '<p>Re-evaluation pending. The request form stays closed until this request is decided.</p>' : (verified.has(claim.id) ? reevaluationForm('claim', claim.id) : '')}</article>`;
     }));
     const present = new Set(claims.map(claim => claim.id));
     const extras = libraryClaims.filter(claim => !present.has(claim.id)).map(claim => `<article class="claim read-only"><b>Library claim #${claim.id}</b><p>${esc(claim.body)}</p><p>Read-only. Linked from library entry #${currentLibraryEntry.id}${currentLibraryEntry.stale ? '. Not the current answer.' : ''}.</p><p><a href="#library-entry-${currentLibraryEntry.id}" data-open-entry="${currentLibraryEntry.id}">Open library entry #${currentLibraryEntry.id}</a></p></article>`).join('');
@@ -502,7 +590,7 @@ async function refreshClaims() {
     const fresh = [...claims.map(claim => ({body: claim.body, status: claim.library_point_status, notice: claim.library_notice})), ...nodes.map(node => ({body: node.body, status: node.library_point_status, notice: node.library_notice}))];
     const novel = fresh.filter(point => point.status === 'new point, not yet researched');
     $('newPoints').innerHTML = novel.length
-      ? `<article class="claim"><h3>New points, not yet researched</h3><ul>${novel.map(point => `<li>${esc(point.body)}. Automated research is not implemented.</li>`).join('')}</ul></article>`
+      ? `<article class="claim"><h3>New points</h3><ul>${novel.map(point => `<li>${esc(point.body)}. EPIC is searching for evidence on this point.</li>`).join('')}</ul></article>`
       : '';
   } catch (error) {
     $('claims').innerHTML = `<p class="error">${esc(error.message)}</p>`;
@@ -841,6 +929,8 @@ document.body.addEventListener('click', event => {
   if (rerunClaim) rerunClaimChecks(Number(rerunClaim.dataset.rerunClaim));
   const debateButton = event.target.closest('[data-open-debate]');
   if (debateButton) openWorkspace({id: Number(debateButton.dataset.openDebate)});
+  const jobButton = event.target.closest('[data-open-job]');
+  if (jobButton) showJobResearch(Number(jobButton.dataset.openJob));
   const entryButton = event.target.closest('[data-open-entry]');
   if (entryButton) {
     event.preventDefault();

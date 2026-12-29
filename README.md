@@ -13,12 +13,11 @@ Implemented:
 - Rule-based review flags. Phrases such as "what about" are not labelled off-topic.
 - Accounts, PBKDF2 passwords, bearer sessions whose lifetime follows `SESSION_HOURS`, and logout that deletes the server session. `SECRET_KEY` is the HMAC key for session token hashes.
 - Optional authorization. With `ENFORCE_AUTHORIZATION=true`, knowledge writes, argument creation, and evidence challenges require a logged-in user with the permissions described below. `python -m app.cli create-admin` creates the first administrator.
-- A research-job queue. The worker records that automated research is not implemented. It does not search, compare claims, or mark a job completed.
+- A research-job queue. When a factual topic, question, claim, answer, or debate argument is brought up, EPIC queues an evidence search. The worker searches public catalogs, stores mapped findings, and marks the job complete only after a search actually ran.
 
 Not implemented:
 
-- Automated source search, claim comparison, or a completed research result.
-- An AI or model that judges relevance, truth, or rulings. The "AI assistant" value is a participant role label.
+- An AI or model that judges relevance, truth, or rulings. The "AI assistant" value is a participant role label. A configured model may quote a retrieved source; an unsourced model statement is discarded.
 - Treating a self-declared source type, publisher, or author string as reviewed evidence.
 - A summed evidence score.
 
@@ -103,6 +102,22 @@ Credibility is judged only on checkable evidence for the claim: whether the data
 
 A question marked not factually answerable — fiction, pure opinion, or a hypothetical such as which fictional crew would win — has no confidence score and no Supported or Refuted label. The page says the question has no factual answer. A factual sub-claim can still be scored. That question is not stored in or reused from the factual reference library.
 
+## Automated evidence research
+
+When a factual topic, debate question, claim, recorded answer, or debate argument is created, EPIC queues a research job. A current settled library answer is reused instead of searching that question again. New points, stale entries, and re-evaluation requests get a fresh search. Opinion claims, questions marked not factually answerable, and EPIC FABLE are not given a factual search.
+
+The default search uses public catalogs and does not need a paid key:
+
+- Official and legal records: Federal Register, CourtListener, and govinfo when `GOVINFO_API_KEY` is set
+- Official data: Data.gov and World Bank documents
+- Archival records: Library of Congress and the Internet Archive
+- Scholarly literature: OpenAlex, Crossref, PubMed, and Europe PMC
+- Optional configured general web search, when `RESEARCH_WEB_SEARCH_URL` is set
+
+Each finding is stored against the topic, claim, or answer it was found for, with the catalog, query, link or identifier, a verbatim excerpt when text was retrieved, and the retrieval time. Found sources go through the existing source checks. The search looks for records that bear on the question and for records that bear against it. A search hit is not proof. Supported and Verified still require the existing scoring and verification gates.
+
+A job is complete only when at least one catalog search ran. An empty search, a failed catalog, and a partial search are shown as such.
+
 ## Automated fact checking
 
 Checks run when a source is added or edited, when a citation or evidence link is added, on demand from `POST /sources/{id}/checks` or `POST /claims/{id}/checks`, and on a periodic re-check. The worker is `python -m app.services.factcheck_worker`. Every check is an immutable row: checker name and version, API, query, response id, and timestamp.
@@ -125,7 +140,6 @@ What is not checked, and what a check does not do:
 - A network failure, timeout, or 5xx is `check_failed`. It is not verified and it is not not-findable.
 - Candidate papers are not counterevidence in the score. Only a reviewed, linked contradicting source can refute a claim.
 - Paywalled, scanned, or otherwise unreadable text is not treated as a quote that is absent.
-- The research-job worker still records `not_implemented`. It does not search the literature or finish a research question.
 - An AI matchup run in EPIC FABLE is still not implemented.
 - EPIC does not invent a citation, an archive snapshot, or a passage that was not returned.
 
@@ -137,7 +151,7 @@ EPIC FABLE (Fictional Analysis Based on Lore Evidence) is walled off from the fa
 
 The library reuses a recorded answer when a debate is opened or a claim or argument is added. A match requires the question text and the same entered scope. The answer keeps facts, interpretation, and uncertainty separate, and it links the claims, sources, and verification events already stored. EPIC does not seed answers.
 
-A point the entry already covers is linked to that version. A point it does not cover is marked "new point, not yet researched" and queued on the research-job path. That path still records `not_implemented`. Resolving the point appends a version and a change log. The previous version stays.
+A point the entry already covers is linked to that version. A current settled answer is reused instead of searching the same question again. A point the entry does not cover is marked "new point, not yet researched" and queued for an evidence search. A stale entry or a re-evaluation request gets a fresh search. Resolving the point appends a version and a change log. The previous version stays.
 
 Any signed-in user can request re-evaluation of an entry or a verified claim, with a reason and optional new evidence. The entry shows "re-evaluation pending" while the request is open. The decision weighs the confidence factors above. The most reliable evidence wins. The most recent evidence wins only when reliability is equal. The decision records which source won and why. Outcomes are upheld, revised, or overturned, and each one appends a version.
 
@@ -171,7 +185,7 @@ Key API routes:
 - `PATCH /knowledge/jobs/{id}` — a moderator or administrator may cancel a job. The route rejects completion, progress, and result summaries.
 - `GET /knowledge/jobs/{id}/events` — retrieve the recorded status history
 
-Automated research is not implemented. The worker does not search sources or compare claims. It records `not_implemented` and does not mark the job completed.
+Automated research searches public records and stores what each retrieved source says. A job is complete only when that search ran. No results, a failed catalog, or a partial search are recorded as such. A search hit is not proof, and nothing becomes Supported or Verified from the search alone.
 
 The matching service uses transparent normalized-token similarity and explicit-negation detection. It only flags candidates; it does not silently merge claims or declare a contradiction resolved.
 
@@ -184,13 +198,13 @@ EPIC now serves a responsive browser workspace at `/` with:
 - Expiring bearer sessions and logout invalidation
 - Authenticated workspace summary
 - Debate creation and debate-room listing
-- Research-job creation that records automated research as not implemented
+- Automatic evidence research for topics, questions, claims, answers, and debate arguments
 - Live status polling and progress bars
 - Direct access to the evidence, challenge, argument, and ruling APIs
 
 Run the backend and open `http://127.0.0.1:8000/` for the application or `/docs` for the complete API workspace.
 
-The in-process worker does not perform research. It records `not_implemented`. A production deployment should use PostgreSQL, enforce authorization, and deploy behind HTTPS. A separate queue will not create research results until a real research step exists.
+The in-process worker runs the evidence search in local development. A production deployment should use PostgreSQL, enforce authorization, deploy behind HTTPS, and run `python -m app.services.research_worker`.
 
 ## Production-hardening stage (v0.5)
 
