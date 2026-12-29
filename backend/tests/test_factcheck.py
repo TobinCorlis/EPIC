@@ -618,7 +618,7 @@ def test_workspace_shows_the_verification_panel():
     assert "Re-run checks" in script
     assert "Verification queue" in page
     assert "Automated lookup of cited sources is not implemented" not in script
-    assert "app.js?v=25" in page
+    assert "app.js?v=26" in page
     assert "Earlier checks" in script
     assert "from an automated check" in script
     assert "The quoted text was not found in the accessible source text." in script

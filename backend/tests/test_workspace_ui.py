@@ -49,6 +49,63 @@ def test_workspace_markup_exposes_the_recorded_controls():
     assert "font-size:16px" in styles.split(".library-intro{")[1].split("}")[0]
 
 
+def test_referee_and_factual_screens_use_plain_wording_and_local_review_dates():
+    script = (STATIC / "app.js").read_text()
+    styles = (STATIC / "styles.css").read_text()
+    page = (STATIC / "index.html").read_text()
+    assert "input:not([type=checkbox])" in styles
+    assert "label.check" in styles
+    assert 'class="check"' in script
+    assert 'for="canonOnly"' in script
+    assert 'for="personalKnowledge"' in script
+    assert "${esc(item.status)}: ${esc(item.ruling)}" not in script
+    assert "The referee ruled" in script
+    assert "The referee proposed" in script
+    assert "accepted and in effect" in script
+    assert "last_reviewed_at).slice(0, 10)" not in script
+    assert "formatReviewedDate" in script
+    assert "parseUtc" in script
+    assert "libraryNoticeText" in script
+    assert "Save room settings" in script
+    assert "Run AI referee on submitted moves" in script
+    assert "Refresh referee queue" in page
+    served = client.get("/static/app.js")
+    assert served.status_code == 200
+    assert "The referee proposed" in served.text
+
+
+def test_reviewed_date_uses_the_local_calendar_day_for_a_utc_timestamp():
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        return
+    script = (STATIC / "app.js").read_text()
+    start = script.index("function parseUtc")
+    end = script.index("function written")
+    helpers = script[start:end]
+    program = helpers + """
+const value = '2026-12-24T02:30:00';
+const formatted = formatReviewedDate(value);
+const utcSlice = String(value).slice(0, 10);
+process.stdout.write(JSON.stringify({formatted, utcSlice, zone: Intl.DateTimeFormat().resolvedOptions().timeZone}));
+"""
+    result = subprocess.run(
+        [node, "-e", program],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**__import__("os").environ, "TZ": "America/Los_Angeles"},
+    )
+    payload = json.loads(result.stdout)
+    assert payload["utcSlice"] == "2026-12-24"
+    assert "24" not in payload["formatted"]
+    assert "23" in payload["formatted"]
+    assert "2026" in payload["formatted"]
+
+
 def test_local_email_is_accepted_by_the_admin_command_and_login():
     from app.core.email import normalize_email
 
