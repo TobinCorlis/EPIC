@@ -104,6 +104,7 @@ def _finding_brief(finding) -> dict:
         "quote": finding.excerpt,
         "point": finding.point or finding.query,
         "direction": finding.stance,
+        "direction_judged_against": finding.point or finding.query,
         "researched_at": finding.retrieved_at.isoformat() if finding.retrieved_at else None,
     }
 
@@ -136,7 +137,10 @@ def _gap_for_job(db: Session, job: ResearchJob) -> str | None:
     linked = linked_findings(db, job.subject_type, job.subject_id)
     if not linked:
         return None
-    return gap_description(job.query, linked)
+    from app.services.research.reuse import scope_for
+
+    scope = scope_for(db, debate_id=job.debate_id, claim_id=job.claim_id)
+    return gap_description(job.query, linked, db=db, scope=scope)
 
 
 def list_waiting(db: Session) -> list[dict]:
@@ -209,6 +213,44 @@ def _reject(db: Session, job: ResearchJob, item: dict, reason: str) -> None:
     ))
 
 
+def _record_contrary_search(db: Session, job: ResearchJob, payload: dict) -> None:
+    report = payload.get("contrary_evidence_search")
+    searched = False
+    found = None
+    note = None
+    if isinstance(report, dict):
+        searched = bool(report.get("searched"))
+        if "found" in report and report.get("found") is not None:
+            found = bool(report.get("found"))
+        note = str(report.get("note") or "").strip() or None
+    elif payload.get("contrary_evidence_searched") is True:
+        searched = True
+        if payload.get("contrary_evidence_found") is not None:
+            found = bool(payload.get("contrary_evidence_found"))
+    db.flush()
+    contradicted = (
+        db.query(ResearchFinding)
+        .filter(ResearchFinding.job_id == job.id, ResearchFinding.stance == "contradicts")
+        .first()
+    )
+    if contradicted is not None:
+        searched = True
+        found = True
+    job.contrary_searched = searched
+    job.contrary_found = found if searched else None
+    job.contrary_note = note
+    if searched and job.result_summary:
+        if found is False:
+            sentence = "The research assistant searched for contrary evidence and found none."
+        elif found is True:
+            sentence = "The research assistant searched for contrary evidence and recorded what it found."
+        else:
+            sentence = "The research assistant searched for contrary evidence."
+        if note:
+            sentence = f"{sentence} {note}"
+        job.result_summary = f"{job.result_summary} {sentence}"
+
+
 def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> dict:
     job = db.get(ResearchJob, job_id)
     if job is None or job.status != ResearchJobStatus.waiting:
@@ -229,6 +271,7 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
         job.result_summary = "The research assistant found no relevant records."
         job.completed_at = utcnow()
         job.progress_percent = 100
+        _record_contrary_search(db, job, payload)
         db.commit()
         return {"job_id": job.id, "accepted": 0, "rejected": 0, "status": "nothing_found"}
 
@@ -367,7 +410,8 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
     }
     submitted.update(row.url or row.title or "" for row in rejections)
     submitted.discard("")
-    job.searched_catalogs = f"Research assistant submitted {len(submitted)} sources"
+    source_word = "source" if len(submitted) == 1 else "sources"
+    job.searched_catalogs = f"Research assistant submitted {len(submitted)} {source_word}"
     job.status = ResearchJobStatus.completed
     job.current_step = "Search finished"
     job.progress_percent = 100
@@ -387,6 +431,7 @@ def submit_results(db: Session, job_id: int, payload: dict, transport=None) -> d
     else:
         job.outcome = "no_results"
         job.result_summary = "The research assistant found no relevant records."
+    _record_contrary_search(db, job, payload)
     db.commit()
     return {
         "job_id": job.id,

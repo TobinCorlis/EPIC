@@ -71,7 +71,8 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
     if (job.searched_catalogs or "").startswith("Research assistant submitted"):
         search_summary = job.searched_catalogs
     else:
-        search_summary = f"Searched {len(catalogs_tried)} sources"
+        source_word = "source" if len(catalogs_tried) == 1 else "sources"
+        search_summary = f"Searched {len(catalogs_tried)} {source_word}"
     if failed:
         search_summary += f"; {len({row.catalog for row in failed})} could not be reached"
     if unset:
@@ -154,6 +155,35 @@ def _jobs_for(db: Session, subject_type: str, subject_id: int) -> list[ResearchJ
     )
 
 
+def _subject_question(db: Session, subject_type: str, subject_id: int) -> tuple[str, str]:
+    from app.services.research.reuse import scope_for
+
+    if subject_type == "debate":
+        debate = db.get(Debate, subject_id)
+        if debate is not None:
+            return debate.fixed_question, scope_for(db, debate_id=debate.id, claim_id=None)
+    if subject_type == "claim":
+        claim = db.get(Claim, subject_id)
+        if claim is not None:
+            return claim.body, scope_for(db, debate_id=None, claim_id=claim.id)
+    return "", ""
+
+
+def _direction_for_question(item: dict, question: str, scope: str) -> dict:
+    from app.services.research.match import same_question
+
+    point = item.get("point") or item.get("query") or ""
+    if question and point and not same_question(question, point, scope, scope):
+        item["direction_applies"] = False
+        item["stance_label"] = (
+            f"Judged against the original point “{point}”: {item.get('stance_label')}. "
+            "Not rejudged for this wording."
+        )
+    else:
+        item["direction_applies"] = True
+    return item
+
+
 def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str | None = None) -> dict:
     jobs = _jobs_for(db, subject_type, subject_id)
     latest = jobs[-1] if jobs else None
@@ -213,6 +243,7 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
         "reuse_note": reuse_note,
         "reused_at": reused_at,
     }
+    question, scope = _subject_question(db, subject_type, subject_id)
     if reused_findings and payload["latest"] is not None:
         own_job = bool(jobs_for_subject := _jobs_for(db, subject_type, subject_id))
         linked_ids = {finding.id for finding in reused_findings}
@@ -227,6 +258,13 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
                 continue
             payload["latest"]["findings"].append(_finding_payload(finding))
             seen_quotes.add((finding.url, finding.excerpt))
+        payload["latest"]["findings"] = [
+            _direction_for_question(item, question, scope) for item in payload["latest"]["findings"]
+        ]
+    elif payload["latest"] is not None:
+        payload["latest"]["findings"] = [
+            _direction_for_question(item, question, scope) for item in payload["latest"]["findings"]
+        ]
     return payload
 
 

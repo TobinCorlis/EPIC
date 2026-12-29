@@ -81,7 +81,7 @@ def queue_research(
         from app.services.research.reuse import coverage, link_findings, matching_findings
 
         point_findings = matching_findings(db, text, scope)
-        level = coverage(point_findings)
+        level = coverage(point_findings, db=db, question=text, scope=scope)
         if level == "full":
             link_findings(db, subject_type, subject_id, point_findings, "full")
             return None

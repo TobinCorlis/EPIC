@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import DateTime, Enum as SqlEnum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum as SqlEnum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -148,6 +148,9 @@ class ResearchJob(Base):
     match_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     scope_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     related_job_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contrary_searched: Mapped[bool] = mapped_column(Boolean, default=False)
+    contrary_found: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    contrary_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     dossier = relationship("TopicDossier", back_populates="jobs")
     events = relationship("ResearchJobEvent", back_populates="job", cascade="all, delete-orphan")

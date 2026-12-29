@@ -44,6 +44,11 @@ Found sources:
 ```json
 {
   "status": "found",
+  "contrary_evidence_search": {
+    "searched": true,
+    "found": false,
+    "note": "Searched for records that the figure was not published and found none."
+  },
   "findings": [
     {
       "url": "https://example.org/agency-table",
@@ -83,7 +88,11 @@ Failed search:
 {"status": "failed", "error": "The assistant could not finish the search."}
 ```
 
-`direction` must be one of `supports`, `contradicts`, `answers`, `contextualizes`, or `unknown`. For an open question, `answer_given` must appear in the quote. `point` is the specific point the quote addresses. It may be narrower than the original question. `additional_findings` can record other exact quotes from the same source, each with its own point. `source_type` is a suggestion such as `government_record` or `peer_reviewed`. EPIC stores it as unreviewed. EPIC verifies every quote against the text it retrieves.
+`direction` must be one of `supports`, `contradicts`, `answers`, `contextualizes`, or `unknown`. Direction is judged against `point`, not against a later rewording of that point. For an open question, `answer_given` must appear in the quote. `point` is the specific point the quote addresses. It may be narrower than the original question. `additional_findings` can record other exact quotes from the same source, each with its own point. `source_type` is a suggestion such as `government_record` or `peer_reviewed`. EPIC stores it as unreviewed. EPIC verifies every quote against the text it retrieves.
+
+`contrary_evidence_search` records whether the assistant looked for contrary evidence. Set `searched` to true and `found` to false when that search found none. Full reuse of a point requires independent answering sources and a recorded contrary-evidence search. It does not require that contrary evidence exists.
+
+When a stored finding is reused for a differently worded question, EPIC shows the stored direction as judged against the original point. The gap job judges that finding again for the new wording.
 
 When a job is filling a gap, `related_findings` lists the findings already linked to that point, and `gap` says what is still missing.
 

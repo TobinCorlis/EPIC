@@ -952,6 +952,125 @@ def test_pdf_extraction_keeps_words_and_extract_command_uses_the_same_text():
     assert "private or internal" in blocked["error"]
 
 
+def _submit_claim_sources(job_id, point, quotes, contrary=None):
+    from app.services.research.assistant import submit_results
+
+    class PageTransport:
+        def request(self, method, url, headers=None, data=None):
+            body = " ".join(quotes).encode()
+            return HttpResponse(status=200, url=url, body=body, content_type="text/plain")
+
+    findings = []
+    for index, quote in enumerate(quotes, start=1):
+        findings.append({
+            "url": f"https://example.org/source-{index}",
+            "title": f"Source {index}",
+            "publisher": "Example",
+            "quote": quote,
+            "direction": "supports",
+            "point": point,
+            "query": "published figure",
+            "reason": "The source states the figure.",
+        })
+    payload = {"status": "found", "findings": findings}
+    if contrary is not None:
+        payload["contrary_evidence_search"] = contrary
+    with SessionLocal() as db:
+        return submit_results(db, job_id, payload, transport=PageTransport())
+
+
+def _store_point_on_broad_job(broad_question, point, quotes, contrary=None):
+    debate = client.post("/debates", json={"title": "Broad point", "fixed_question": broad_question}).json()
+    job = _jobs(subject_type="debate", subject_id=debate["id"])[0]
+    _run(job.id, ResearchTransport())
+    receipt = _submit_claim_sources(job.id, point, quotes, contrary=contrary)
+    assert receipt["accepted"] == len(quotes)
+    return debate
+
+
+def test_full_coverage_needs_a_contrary_search_not_a_contradicting_finding(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    point = f"The agency published the established figure {next(_seq)}."
+    debate = _store_point_on_broad_job(
+        f"What did the agency publish about figure {next(_seq)}?",
+        point,
+        [point + " First independent record.", point + " Second independent record."],
+    )
+    later = client.post(f"/debates/{debate['id']}/claims", json={"body": point, "claim_type": "factual"}).json()
+    assert _jobs(subject_type="claim", subject_id=later["id"])
+
+    covered_point = f"The agency published the covered figure {next(_seq)}."
+    covered_debate = _store_point_on_broad_job(
+        f"What did the agency publish about figure {next(_seq)}?",
+        covered_point,
+        [covered_point + " First independent record.", covered_point + " Second independent record."],
+        contrary={"searched": True, "found": False, "note": "No contrary record was found."},
+    )
+    source_job = _jobs(subject_type="debate", subject_id=covered_debate["id"])[0]
+    report = client.get(f"/debates/{covered_debate['id']}/research").json()["debate"]
+    assert "found none" in (report["latest"]["result_summary"] or "").lower()
+    assert source_job.id
+    reused = client.post(f"/debates/{covered_debate['id']}/claims", json={"body": covered_point, "claim_type": "factual"}).json()
+    assert _jobs(subject_type="claim", subject_id=reused["id"]) == []
+    reused_report = client.get(f"/claims/{reused['id']}/research").json()
+    assert reused_report["latest"]["findings"]
+    assert all(item["stance"] == "supports" for item in reused_report["latest"]["findings"])
+    assert all(item.get("direction_applies") is True for item in reused_report["latest"]["findings"])
+
+
+def test_reused_direction_stays_tied_to_the_original_point(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    marker = next(_seq)
+    point = f"The flu vaccine reduced influenza cases in study {marker}."
+    debate = client.post("/debates", json={"title": "Flu point", "fixed_question": f"Did study {marker} find a flu-vaccine effect?"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": point, "claim_type": "factual"}).json()
+    job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
+    _run(job.id, ResearchTransport())
+    receipt = _submit_claim_sources(
+        job.id,
+        point,
+        [point],
+        contrary={"searched": True, "found": False},
+    )
+    assert receipt["accepted"] == 1
+    reworded = f"In study {marker}, the flu vaccine reduced influenza cases."
+    later = client.post(f"/debates/{debate['id']}/claims", json={"body": reworded, "claim_type": "factual"}).json()
+    report = client.get(f"/claims/{later['id']}/research").json()
+    findings = (report.get("latest") or {}).get("findings") or []
+    assert findings
+    assert findings[0]["stance"] == "supports"
+    assert findings[0]["direction_applies"] is False
+    assert "original point" in findings[0]["stance_label"]
+    assert "Not rejudged for this wording" in findings[0]["stance_label"]
+    gap_jobs = _jobs(subject_type="claim", subject_id=later["id"])
+    assert gap_jobs
+    from app.services.research.assistant import job_payload
+
+    with SessionLocal() as db:
+        payload = job_payload(db, gap_jobs[0])
+    assert payload["related_findings"]
+    assert payload["related_findings"][0]["direction_judged_against"] == point
+    assert "different wording" in (payload["gap"] or "")
+
+
+def test_assistant_source_count_uses_the_singular(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    point = f"The agency published the singular figure {next(_seq)}."
+    debate = client.post("/debates", json={"title": "Singular", "fixed_question": point}).json()
+    job = _jobs(subject_type="debate", subject_id=debate["id"])[0]
+    _run(job.id, ResearchTransport())
+    receipt = _submit_claim_sources(job.id, point, [point])
+    assert receipt["accepted"] == 1
+    report = client.get(f"/debates/{debate['id']}/research").json()["debate"]
+    assert report["latest"]["search_summary"] == "Research assistant submitted 1 source."
+
+
 def test_handoff_script_resolves_relative_paths_from_the_caller(tmp_path):
     import os
     import subprocess

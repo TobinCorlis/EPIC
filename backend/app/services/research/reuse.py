@@ -181,33 +181,64 @@ def matching_findings(db: Session, question: str, scope: str) -> list[ResearchFi
 ANSWERING = {"supports", "contradicts", "answers"}
 
 
-def coverage(findings: list[ResearchFinding]) -> str:
+def _same_point(question: str, finding: ResearchFinding, scope: str) -> bool:
+    from app.services.research.match import same_question
+
+    point = finding.point or finding.query or ""
+    return same_question(question, point, scope, finding.scope_key or "")
+
+
+def _answering_for_question(findings: list[ResearchFinding], question: str | None, scope: str) -> list[ResearchFinding]:
+    answering = [finding for finding in findings if finding.stance in ANSWERING]
+    if not question:
+        return answering
+    return [finding for finding in answering if _same_point(question, finding, scope)]
+
+
+def _contrary_searched(db: Session | None, findings: list[ResearchFinding]) -> bool:
+    if db is None:
+        return False
+    for job_id in {finding.job_id for finding in findings}:
+        job = db.get(ResearchJob, job_id)
+        if job is not None and job.contrary_searched:
+            return True
+    return False
+
+
+def coverage(
+    findings: list[ResearchFinding],
+    db: Session | None = None,
+    question: str | None = None,
+    scope: str = "",
+) -> str:
     if not findings:
         return "none"
-    answering = [finding for finding in findings if finding.stance in ANSWERING]
+    answering = _answering_for_question(findings, question, scope)
     if not answering:
         return "partial"
     sources = {finding.source_id or finding.url or finding.id for finding in answering}
-    judged = {finding.stance for finding in answering}
-    both_sides = {"supports", "contradicts"} <= judged or "answers" in judged
-    if len(sources) >= 2 and both_sides:
+    if len(sources) >= 2 and _contrary_searched(db, answering):
         return "full"
     return "partial"
 
 
-def gap_description(question: str, findings: list[ResearchFinding]) -> str:
+def gap_description(
+    question: str,
+    findings: list[ResearchFinding],
+    db: Session | None = None,
+    scope: str = "",
+) -> str:
     if not findings:
         return "No stored finding addresses this point. Research the question."
-    answering = [finding for finding in findings if finding.stance in ANSWERING]
+    answering = _answering_for_question(findings, question, scope)
     sources = {finding.source_id or finding.url or finding.id for finding in answering}
-    judged = {finding.stance for finding in answering}
     missing = []
-    if not answering:
-        missing.append("the stored findings only give context or do not answer the question")
+    if findings and not answering:
+        missing.append("stored findings were judged against a different wording, or only give context")
     if len(sources) < 2:
-        missing.append("fewer than two independent answering sources are stored")
-    if answering and "answers" not in judged and not {"supports", "contradicts"} <= judged:
-        missing.append("only one side of the question is stored")
+        missing.append("fewer than two independent answering sources are stored for this wording")
+    if not _contrary_searched(db, answering or findings):
+        missing.append("no recorded search for contrary evidence")
     if not missing:
         return "Stored findings do not fully cover this point. Research what is still missing."
     return "Gap: " + "; ".join(missing) + f". Research what is still missing for: {question}"
