@@ -80,41 +80,20 @@ def subject_query(text: str) -> str:
 
 
 def counter_query(text: str) -> str:
-    """Rewrite a claim into its negation when the wording allows it."""
-    raw = (text or "").strip()
-    if not raw or is_open_question(raw):
-        return subject_query(raw)
-    if re.search(r"\b(does not|do not|did not|is not|are not|was not|were not|cannot|can't)\b", raw, re.I):
-        return re.sub(r"\b(does not|do not|did not|is not|are not|was not|were not)\b", "", raw, count=1, flags=re.I)
-    question = re.match(
-        r"^(did|does|do)\s+(.+?)\s+(requires?|prevents?|causes?|lowers?|raises?|reduces?|increases?|prohibits?|allows?)\b(.*)$",
-        raw.rstrip("?"),
-        re.I,
-    )
-    if question:
-        auxiliary = "did not" if question.group(1).lower() == "did" else "does not"
-        return f"{question.group(2)} {auxiliary} {question.group(3)}{question.group(4)}"
-    verbs = {
-        "prevents": "prevent", "prevent": "prevent", "causes": "cause", "cause": "cause",
-        "lowers": "lower", "lower": "lower", "raises": "raise", "raise": "raise",
-        "reduces": "reduce", "reduce": "reduce", "increases": "increase", "increase": "increase",
-        "requires": "require", "require": "require", "prohibits": "prohibit", "prohibit": "prohibit",
-        "allows": "allow", "allow": "allow", "published": "publish", "publishes": "publish",
-    }
+    """Search the same subject. A rewritten negation is not a reliable second query."""
+    return subject_query(text)
 
-    def negate(match: re.Match) -> str:
-        return "does not " + verbs[match.group(1).casefold()]
 
-    rewritten = re.sub(
-        r"\b(" + "|".join(verbs) + r")\b",
-        negate,
-        raw,
-        count=1,
-        flags=re.I,
-    )
-    if rewritten != raw:
-        return rewritten
-    return f"{raw.rstrip('.')} is not the case"
+FINANCE_TERMS = {
+    "company", "companies", "corporation", "corporate", "filing", "filings",
+    "revenue", "earnings", "stock", "stocks", "share", "shares", "shareholder",
+    "investor", "investors", "finance", "financial", "securities", "bank",
+    "banking", "dividend", "profit", "profits", "sec",
+}
+
+
+def finance_topic(text: str) -> bool:
+    return bool(term_keys(text) & {_canonical(term) for term in FINANCE_TERMS} or term_keys(text) & FINANCE_TERMS)
 
 
 def repeated_keys(text: str) -> set[str]:
@@ -141,7 +120,10 @@ def addresses_point(query: str, passage: str | None, title: str | None = None) -
     repeated = repeated_keys(query)
     if repeated and not repeated <= passage_keys:
         return False
+    if not (needed & passage_keys):
+        return False
     covered = needed & (passage_keys | title_keys)
     if len(needed) == 1:
         return True
-    return len(covered) >= max(2, (len(needed) + 1) // 2)
+    required = max(2, (len(needed) * 3 + 4) // 5)
+    return len(covered) >= min(required, len(needed))

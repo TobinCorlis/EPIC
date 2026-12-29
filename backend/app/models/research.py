@@ -57,6 +57,59 @@ class ResearchFinding(Base):
     retrieved_from: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     check_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
     scope_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    point: Mapped[str | None] = mapped_column(Text, nullable=True)
+    point_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    scope_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     job = relationship("ResearchJob", back_populates="findings")
+
+
+class ResearchJobTerm(Base):
+    __tablename__ = "research_job_terms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("research_jobs.id"), index=True)
+    term: Mapped[str] = mapped_column(String(80), index=True)
+
+
+class ResearchFindingTerm(Base):
+    __tablename__ = "research_finding_terms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    finding_id: Mapped[int] = mapped_column(ForeignKey("research_findings.id"), index=True)
+    term: Mapped[str] = mapped_column(String(80), index=True)
+
+
+class ResearchFindingLink(Base):
+    __tablename__ = "research_finding_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_type: Mapped[str] = mapped_column(String(40), index=True)
+    subject_id: Mapped[int] = mapped_column(Integer, index=True)
+    finding_id: Mapped[int] = mapped_column(ForeignKey("research_findings.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ResearchReuse(Base):
+    __tablename__ = "research_reuse"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_type: Mapped[str] = mapped_column(String(40), index=True)
+    subject_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("research_jobs.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ResearchRejection(Base):
+    __tablename__ = "research_rejections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("research_jobs.id"), index=True)
+    url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -25,7 +25,7 @@ from app.services.factcheck.text import extract_text
 from app.services.research.catalogs import PRIMARY_KINDS, CatalogHit, fetch_loc_text, search_catalogs
 from app.services.research.excerpt import answer_given, bearing_passage, direction_for, scope_note
 from app.services.research.grounding import judge_record, model_configured, model_queries
-from app.services.research.query import addresses_point, counter_query, is_open_question, subject_query
+from app.services.research.query import addresses_point, is_open_question, subject_query
 
 BLOCKED_MARKERS = (
     "request access",
@@ -50,6 +50,7 @@ KIND_TO_TYPE = {
     "government_record": SourceType.government_record,
     "official_data": SourceType.official_data,
     "archival": SourceType.unknown,
+    "company_filing": SourceType.unknown,
     "peer_reviewed": SourceType.peer_reviewed,
     "unknown": SourceType.unknown,
 }
@@ -193,7 +194,8 @@ def _plain_query(raw: str) -> str:
     return text
 
 
-def run_research_job(job_id: int, transport=None) -> None:
+def run_research_job(job_id: int, transport=None, builtin: bool = False) -> None:
+    from app.core.config import settings
     from app.core.database import SessionLocal
 
     db = SessionLocal()
@@ -201,7 +203,12 @@ def run_research_job(job_id: int, transport=None) -> None:
         job = db.get(ResearchJob, job_id)
         if not job or job.status == ResearchJobStatus.cancelled:
             return
-        if job.status == ResearchJobStatus.queued:
+        if settings.research_assistant_enabled and not builtin and job.outcome != "assistant_fallback":
+            from app.services.research.assistant import park_for_assistant
+
+            park_for_assistant(db, job)
+            return
+        if job.status in {ResearchJobStatus.queued, ResearchJobStatus.waiting}:
             job.status = ResearchJobStatus.running
             job.claimed_at = utcnow()
         client = transport or get_transport()
@@ -209,14 +216,15 @@ def run_research_job(job_id: int, transport=None) -> None:
         db.commit()
 
         point = _plain_query(job.query)
+        if job.related_job_ids:
+            _event(db, job, 8, "Checking earlier related research", "Earlier related findings are a starting point. New research still runs.")
+            db.commit()
         search_query = subject_query(point)
         open_question = is_open_question(point)
         queries = [("question", search_query)]
         modeled = model_queries(point) if model_configured() else None
         if modeled:
             queries = [("question", query) for query in modeled]
-        elif not open_question:
-            queries.append(("contradicting", counter_query(point)))
         searches = []
         hits: list[tuple[str, CatalogHit]] = []
         seen = set()
@@ -267,10 +275,20 @@ def run_research_job(job_id: int, transport=None) -> None:
         geography, timeframe, population = _scope_fields(db, job)
         kept: list[ResearchFinding] = []
         hits.sort(key=lambda item: _kind_rank(item[1].source_kind))
+        started = utcnow()
+        stopped_early = False
         for direction, hit in hits:
             job = db.get(ResearchJob, job_id)
             if job is None or job.status == ResearchJobStatus.cancelled:
                 return
+            from app.core.config import settings
+
+            if (utcnow() - started).total_seconds() > settings.research_job_budget_seconds:
+                stopped_early = True
+                break
+            snippet = _usable_text(hit.snippet)
+            if snippet and not addresses_point(point, snippet, hit.title) and not model_configured():
+                continue
             text, retrieved_from = _fetch_text(client, hit)
             excerpt = None
             stance = "unknown"
@@ -311,7 +329,7 @@ def run_research_job(job_id: int, transport=None) -> None:
                 source = db.get(Source, source.id)
                 check_status = findability_for_source(db, source.id) if source is not None else "not_checked"
             citation_id, link_id = (None, None)
-            if job.claim_id:
+            if job.claim_id and stance in {"supports", "contradicts", "answers", "contextualizes"}:
                 citation_id, link_id = _link_claim(db, job, source, excerpt, stance)
             finding = ResearchFinding(
                 job_id=job.id,
@@ -322,7 +340,7 @@ def run_research_job(job_id: int, transport=None) -> None:
                 claim_evidence_id=link_id,
                 catalog=hit.catalog,
                 catalog_label=hit.catalog_label,
-                query=search_query if direction == "question" else counter_query(point),
+                query=search_query,
                 title=hit.title[:500],
                 url=hit.url,
                 identifier=hit.identifier,
@@ -337,9 +355,43 @@ def run_research_job(job_id: int, transport=None) -> None:
                 check_status=str(check_status)[:40] if check_status else None,
                 scope_note=scope_note(excerpt, geography, timeframe, population),
             )
+            finding.point = (judged or {}).get("point") or point
             db.add(finding)
+            db.flush()
+            from app.services.research.reuse import index_finding, scope_for
+
+            index_finding(db, finding, scope_for(db, debate_id=job.debate_id, claim_id=job.claim_id))
             kept.append(finding)
             db.commit()
+            for extra in (judged or {}).get("additional") or []:
+                extra_finding = ResearchFinding(
+                    job_id=job.id,
+                    subject_type=job.subject_type or "query",
+                    subject_id=job.subject_id or job.id,
+                    source_id=source.id,
+                    catalog=hit.catalog,
+                    catalog_label=hit.catalog_label,
+                    query=search_query,
+                    title=hit.title[:500],
+                    url=hit.url,
+                    identifier=hit.identifier,
+                    excerpt=extra["quote"],
+                    answer_given=extra.get("answer"),
+                    stance=extra.get("stance") or "unknown",
+                    overlap_score=0.0,
+                    source_kind=hit.source_kind,
+                    retrieved_at=utcnow(),
+                    retrieved_from=retrieved_from or hit.retrieved_from,
+                    check_status=str(check_status)[:40] if check_status else None,
+                    point=extra["point"],
+                )
+                db.add(extra_finding)
+                db.flush()
+                index_finding(db, extra_finding, scope_for(db, debate_id=job.debate_id, claim_id=job.claim_id))
+                kept.append(extra_finding)
+                db.commit()
+            if len(kept) >= 8:
+                break
 
         job = db.get(ResearchJob, job_id)
         if job is None or job.status == ResearchJobStatus.cancelled:
@@ -364,32 +416,27 @@ def run_research_job(job_id: int, transport=None) -> None:
         elif findings_stored == 0 and failed:
             outcome = "partial"
             summary = f"The search partly finished. No relevant records were kept. {search_note}"
-        elif failed:
-            outcome = "partial"
-            if open_question:
-                summary = (
-                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
-                    f"{answering} give an answer from the source text. {search_note} A search hit is not proof."
-                )
-            else:
-                summary = (
-                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
-                    f"{supporting} support the statement and {contradicting} contradict it. {search_note} A search hit is not proof."
-                )
         else:
-            outcome = "found"
+            outcome = "partial" if failed or stopped_early else "found"
+            judged = supporting or contradicting or answering
             if open_question:
-                summary = (
-                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
-                    f"{answering} give an answer from the source text. {search_note} "
-                    "A search hit is not proof, and nothing here is marked Verified."
+                direction_note = (
+                    f"{answering} give an answer from the source text."
+                    if answering
+                    else "No source was judged to answer this question."
                 )
+            elif judged:
+                direction_note = f"{supporting} support the statement and {contradicting} contradict it."
             else:
-                summary = (
-                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
-                    f"{supporting} support the statement and {contradicting} contradict it. {search_note} "
-                    "A search hit is not proof, and nothing here is marked Verified."
-                )
+                direction_note = "Direction was not judged for these records."
+            early = " The search stopped before every retrieved record was read." if stopped_early else ""
+            summary = (
+                f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
+                f"{direction_note} {search_note}{early} "
+                "A search hit is not proof, and nothing here is marked Verified."
+            )
+        if job.outcome == "assistant_fallback":
+            summary = "The research assistant did not respond in time, so the built-in search ran. " + summary
         job.status = ResearchJobStatus.completed
         job.outcome = outcome
         job.progress_percent = 100

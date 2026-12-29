@@ -59,10 +59,9 @@ def _jaccard(left: set[str], right: set[str]) -> float:
 
 
 def questions_match(left: str, right: str) -> bool:
-    a, b = _tokens(left), _tokens(right)
-    if not a or not b:
-        return False
-    return a == b or _jaccard(a, b) >= 0.72
+    from app.services.research.match import same_question
+
+    return same_question(left, right)
 
 
 def scopes_match(entry: ReferenceEntry, population, timeframe, geography, metric) -> bool:
@@ -113,19 +112,26 @@ def latest_version(db: Session, entry_id: int) -> ReferenceEntryVersion | None:
 
 
 def find_entry(db: Session, question: str, population, timeframe, geography, metric) -> ReferenceEntry | None:
-    best = None
-    best_score = 0.0
-    asked = _tokens(question)
-    for entry in db.query(ReferenceEntry).order_by(ReferenceEntry.id).all():
-        if not scopes_match(entry, population, timeframe, geography, metric):
-            continue
-        if not questions_match(question, entry.question):
-            continue
-        score = _jaccard(asked, _tokens(entry.question))
-        if score > best_score:
-            best = entry
-            best_score = score
-    return best
+    from app.services.research.match import match_key, scope_text
+
+    key = match_key(question, scope_text(population, timeframe, geography, metric))
+    candidates = (
+        db.query(ReferenceEntry)
+        .filter(ReferenceEntry.match_key == key)
+        .order_by(ReferenceEntry.id)
+        .all()
+    )
+    if not candidates:
+        candidates = (
+            db.query(ReferenceEntry)
+            .filter(ReferenceEntry.match_key.is_(None))
+            .order_by(ReferenceEntry.id)
+            .all()
+        )
+    for entry in candidates:
+        if scopes_match(entry, population, timeframe, geography, metric) and questions_match(question, entry.question):
+            return entry
+    return None
 
 
 def search_entries(db: Session, query: str) -> list[ReferenceEntry]:
@@ -208,12 +214,18 @@ def create_entry(db: Session, user_id: int, payload) -> ReferenceEntry:
         if db.get(Source, source_id) is None:
             raise LibraryError(404, f"Source {source_id} not found")
 
+    from app.services.research.match import match_key, scope_text
+
     entry = ReferenceEntry(
         question=payload.question.strip(),
         question_population=payload.question_population,
         question_timeframe=payload.question_timeframe,
         question_geography=payload.question_geography,
         question_metric=payload.question_metric,
+        match_key=match_key(
+            payload.question.strip(),
+            scope_text(payload.question_population, payload.question_timeframe, payload.question_geography, payload.question_metric),
+        ),
     )
     db.add(entry)
     db.flush()
@@ -372,7 +384,9 @@ def consider_debate(db: Session, debate: Debate) -> None:
     )
     if entry is None:
         return
-    served = not entry.stale
+    version = latest_version(db, entry.id)
+    settled = version is not None and version.status in {"supported", "verified"}
+    served = (not entry.stale) and settled
     db.add(ReferenceEntryDebate(entry_id=entry.id, debate_id=debate.id, served=served))
     if not served:
         debate.library_stale = True
@@ -404,7 +418,9 @@ def _matching_covered_point(db: Session, entry: ReferenceEntry, body: str) -> Li
     )
     for point in points:
         score = _jaccard(incoming, _tokens(point.body))
-        if _norm(body) == _norm(point.body) or score >= 0.5:
+        from app.services.research.match import same_question
+
+        if same_question(body, point.body):
             if score >= best_score:
                 best = point
                 best_score = score

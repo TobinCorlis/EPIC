@@ -12,7 +12,7 @@ from urllib.parse import quote, urlencode
 from app.core.config import settings
 from app.services.factcheck.http import HttpResponse
 
-PRIMARY_KINDS = {"primary_law", "government_record", "official_data", "archival"}
+PRIMARY_KINDS = {"primary_law", "government_record", "official_data"}
 
 
 @dataclass
@@ -543,8 +543,12 @@ def search_govinfo(transport, query: str, direction: str) -> CatalogResult | Non
     return _ok("govinfo", label, query, direction, url, response, hits)
 
 
-def search_sec_edgar(transport, query: str, direction: str) -> CatalogResult:
-    label = "SEC EDGAR filings"
+def search_sec_edgar(transport, query: str, direction: str) -> CatalogResult | None:
+    from app.services.research.query import finance_topic
+
+    if not finance_topic(query):
+        return None
+    label = "SEC EDGAR company filings"
     url = "https://efts.sec.gov/LATEST/search-index?" + urlencode({"q": query, "forms": "10-K,10-Q,8-K"})
     response = transport.request("GET", url, headers={"User-Agent": "EPIC-research/1.0 (mailto:factcheck@epic.local)"})
     payload = _loads(response)
@@ -573,7 +577,7 @@ def search_sec_edgar(transport, query: str, direction: str) -> CatalogResult:
             snippet=source.get("file_description"),
             publisher="U.S. Securities and Exchange Commission",
             year=_year(source.get("file_date")),
-            source_kind="government_record",
+            source_kind="company_filing",
             retrieved_from=url,
         ))
     return _ok("sec_edgar", label, query, direction, url, response, hits)
@@ -675,6 +679,6 @@ def search_catalogs(transport, query: str, direction: str) -> list[CatalogResult
 
 
 def contradict_query(query: str) -> str:
-    from app.services.research.query import counter_query
+    from app.services.research.query import subject_query
 
-    return counter_query(query)
+    return subject_query(query)

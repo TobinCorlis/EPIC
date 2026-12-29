@@ -10,6 +10,7 @@ from app.core.database import SessionLocal
 from app.models.knowledge import ResearchJob, ResearchJobEvent, ResearchJobStatus
 from app.core.clock import utcnow
 from app.services.research.runner import run_research_job
+from app.services.research.assistant import fallback_overdue_jobs
 
 
 def claim_next_job(worker_id: str) -> int | None:
@@ -54,6 +55,7 @@ def run_worker(once: bool = False, poll_seconds: float | None = None) -> None:
     worker_id = f"{socket.gethostname()}:{__import__('os').getpid()}"
     interval = settings.worker_poll_seconds if poll_seconds is None else poll_seconds
     while True:
+        fallback_overdue_jobs()
         job_id = claim_next_job(worker_id)
         if job_id is not None:
             process_job(job_id)

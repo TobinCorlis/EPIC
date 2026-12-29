@@ -11,7 +11,7 @@ const RULINGS = {allowed: 'Allowed', disallowed: 'Disallowed', unverified: 'Unve
 const RULED_BY = {ai: 'the referee', moderator: 'the moderator'};
 const CANON_STATUS = {primary_canon: 'Primary canon', secondary: 'Secondary', non_canon: 'Non-canon'};
 const IMPLEMENTATION = {not_implemented: 'search was not run', 'deterministic-lore': 'deterministic lore referee'};
-const RESEARCH_STATUS = {queued: 'Waiting to search', running: 'Searching public records', completed: 'Search finished', failed: 'Search failed', cancelled: 'Search cancelled', not_implemented: 'Search was not run'};
+const RESEARCH_STATUS = {queued: 'Waiting to search', running: 'Searching public records', waiting: 'Waiting for the research assistant', completed: 'Search finished', failed: 'Search failed', cancelled: 'Search cancelled', not_implemented: 'Search was not run'};
 function readableDate(value) {
   if (!value) return '';
   const raw = String(value);
@@ -320,7 +320,7 @@ function renderResearchReport(report, heading) {
   const searches = (latest?.searches || []).map(row => `<li>${esc(row.catalog)}: ${esc(row.status_label)}. Query: ${esc(row.query)}${row.error_message ? '. ' + esc(row.error_message) : ''}</li>`).join('');
   const findings = (latest?.findings || []).map(renderFinding).join('') || '<p class="muted">No relevant records were kept for this search.</p>';
   const summary = latest?.search_summary || 'No search summary is recorded yet.';
-  return `<article class="claim research-block"><h3>${esc(heading)}</h3><p><b>Research status:</b> ${esc(report.status_label || researchStatusLabel(latest))}</p>${report.skip_reason ? `<p>${esc(report.skip_reason)}</p>` : ''}${latest?.result_summary ? `<p>${esc(latest.result_summary)}</p>` : ''}<p><b>Sources searched:</b> ${esc(summary)}</p>${searches ? `<details><summary>Show each source search</summary><ul>${searches}</ul></details>` : ''}<div>${findings}</div></article>`;
+  return `<article class="claim research-block"><h3>${esc(heading)}</h3><p><b>Research status:</b> ${esc(report.status_label || researchStatusLabel(latest))}</p>${report.reuse_note ? `<p>${esc(report.reuse_note)}</p>` : ''}${report.skip_reason ? `<p>${esc(report.skip_reason)}</p>` : ''}${latest?.result_summary ? `<p>${esc(latest.result_summary)}</p>` : ''}<p><b>Sources searched:</b> ${esc(summary)}</p>${searches ? `<details><summary>Show each source search</summary><ul>${searches}</ul></details>` : ''}<div>${findings}</div></article>`;
 }
 
 async function createTopic() {

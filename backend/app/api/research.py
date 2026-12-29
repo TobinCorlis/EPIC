@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -18,6 +18,7 @@ STATUS_WORDS = {
     "failed": "Search failed",
     "cancelled": "Search cancelled",
     "not_implemented": "Search was not run",
+    "waiting": "Waiting for the research assistant",
 }
 OUTCOME_WORDS = {
     "found": "Records were found",
@@ -38,6 +39,7 @@ KIND_WORDS = {
     "government_record": "Government record",
     "official_data": "Official data",
     "archival": "Archival record",
+    "company_filing": "Company filing",
     "peer_reviewed": "Scholarly record",
     "unknown": "Record",
 }
@@ -146,7 +148,42 @@ def _jobs_for(db: Session, subject_type: str, subject_id: int) -> list[ResearchJ
 def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str | None = None) -> dict:
     jobs = _jobs_for(db, subject_type, subject_id)
     latest = jobs[-1] if jobs else None
-    return {
+    reuse_note = None
+    if latest is None:
+        from app.services.research.reuse import latest_reuse
+
+        reuse = latest_reuse(db, subject_type, subject_id)
+        if reuse is not None:
+            latest = db.get(ResearchJob, reuse.job_id)
+            if latest is not None:
+                jobs = [latest]
+                when = latest.completed_at.isoformat() if latest.completed_at else "an earlier search"
+                if reuse.kind == "shared_in_progress":
+                    reuse_note = "This item shares research that is already in progress. Unreviewed research is not a reviewed library answer."
+                else:
+                    reuse_note = (
+                        f"Reused unreviewed research from {when}. "
+                        "This is not a reviewed library answer."
+                    )
+    from app.services.research.reuse import linked_findings
+
+    reused_findings = linked_findings(db, subject_type, subject_id)
+    if reused_findings and latest is None:
+        source_job = db.get(ResearchJob, reused_findings[0].job_id)
+        if source_job is not None:
+            latest = source_job
+            jobs = [source_job]
+            reuse_note = (
+                "Reused stored findings for this point. "
+                "This is unreviewed research, not a reviewed library answer."
+            )
+    elif reused_findings and latest is not None:
+        reuse_note = (
+            "Some stored findings already address this point. "
+            "EPIC linked them and is researching the gap. "
+            "This is unreviewed research, not a reviewed library answer."
+        )
+    payload = {
         "subject_type": subject_type,
         "subject_id": subject_id,
         "skip_reason": skip_reason,
@@ -160,7 +197,34 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
         ),
         "jobs": [_job_payload(db, job) for job in jobs],
         "latest": _job_payload(db, latest) if latest else None,
+        "reuse_note": reuse_note,
     }
+    if reused_findings and payload["latest"] is not None:
+        seen = {item["id"] for item in payload["latest"]["findings"]}
+        for finding in reused_findings:
+            if finding.id in seen:
+                continue
+            payload["latest"]["findings"].append({
+                "id": finding.id,
+                "title": finding.title,
+                "url": finding.url,
+                "identifier": finding.identifier,
+                "excerpt": finding.excerpt,
+                "excerpt_note": finding.excerpt_note,
+                "what_the_source_says": finding.excerpt or finding.excerpt_note,
+                "stance": finding.stance,
+                "stance_label": STANCE_WORDS.get(finding.stance, finding.stance),
+                "answer_given": finding.answer_given,
+                "source_kind": KIND_WORDS.get(finding.source_kind, "Record"),
+                "catalog": finding.catalog_label,
+                "query": finding.point or finding.query,
+                "retrieved_at": finding.retrieved_at,
+                "retrieved_from": finding.retrieved_from,
+                "source_id": finding.source_id,
+                "check_status": finding.check_status,
+                "scope_note": finding.scope_note,
+            })
+    return payload
 
 
 @router.get("/knowledge/jobs/{job_id}/research")
@@ -217,6 +281,41 @@ def library_research(entry_id: int, db: Session = Depends(get_db)):
     report = _report(db, subject_type="library_entry", subject_id=entry_id, skip_reason=skip)
     report["answer"] = version.direct_answer if version else None
     return report
+
+
+def _assistant_token(x_epic_assistant_token: str | None = Header(default=None)) -> None:
+    from app.core.config import settings
+
+    expected = settings.research_assistant_token.strip()
+    if not expected or x_epic_assistant_token != expected:
+        raise HTTPException(status_code=401, detail="Research assistant token required")
+
+
+@router.get("/research/assistant/jobs")
+def assistant_jobs(db: Session = Depends(get_db), _: None = Depends(_assistant_token)):
+    from app.services.research.assistant import list_waiting
+
+    return {"jobs": list_waiting(db)}
+
+
+@router.post("/research/assistant/jobs/{job_id}/take")
+def assistant_take(job_id: int, payload: dict, db: Session = Depends(get_db), _: None = Depends(_assistant_token)):
+    from app.services.research.assistant import take_job
+
+    try:
+        return take_job(db, job_id, str(payload.get("assistant_id") or "assistant"))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/research/assistant/jobs/{job_id}/submit")
+def assistant_submit(job_id: int, payload: dict, db: Session = Depends(get_db), _: None = Depends(_assistant_token)):
+    from app.services.research.assistant import submit_results
+
+    try:
+        return submit_results(db, job_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/knowledge/dossiers/{dossier_id}/research")

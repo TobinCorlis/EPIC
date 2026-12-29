@@ -32,6 +32,7 @@ class ResearchJobStatus(str, Enum):
     failed = "failed"
     cancelled = "cancelled"
     not_implemented = "not_implemented"
+    waiting = "waiting"
 
 
 class TopicDossier(Base):
@@ -142,6 +143,11 @@ class ResearchJob(Base):
     library_entry_id: Mapped[int | None] = mapped_column(ForeignKey("reference_entries.id"), nullable=True, index=True)
     outcome: Mapped[str | None] = mapped_column(String(40), nullable=True)
     searched_catalogs: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assistant_waiting_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    assistant_claimed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    match_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    scope_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    related_job_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     dossier = relationship("TopicDossier", back_populates="jobs")
     events = relationship("ResearchJobEvent", back_populates="job", cascade="all, delete-orphan")

@@ -151,7 +151,7 @@ def test_creating_topic_claim_answer_and_argument_queues_research():
     debate_jobs = _jobs(subject_type="debate", subject_id=debate.json()["id"])
     assert debate_jobs
 
-    claim = client.post(f"/debates/{debate.json()['id']}/claims", json={"body": "The agency published the quarterly figure in table 1.", "claim_type": "factual"})
+    claim = client.post(f"/debates/{debate.json()['id']}/claims", json={"body": f"The agency published the quarterly figure in table {next(_seq)}.", "claim_type": "factual"})
     assert claim.status_code == 201, claim.text
     claim_jobs = _jobs(subject_type="claim", subject_id=claim.json()["id"])
     assert claim_jobs
@@ -187,20 +187,21 @@ def test_creating_topic_claim_answer_and_argument_queues_research():
     )
     assert entry.status_code == 201, entry.text
     answer_jobs = _jobs(subject_type="library_entry", subject_id=entry.json()["id"])
-    assert answer_jobs
+    answer_report = client.get(f"/library/entries/{entry.json()['id']}/research").json()
+    assert answer_jobs or answer_report.get("reuse_note")
 
 
 def test_search_maps_findings_and_runs_source_checks():
     debate = client.post("/debates", json={"title": "Mapped search", "fixed_question": f"Did the agency publish the mapped figure {next(_seq)}?"}).json()
-    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": "The agency published the quarterly figure in table 1.", "claim_type": "factual"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": f"The agency published the mapped figure in table {next(_seq)}.", "claim_type": "factual"}).json()
     job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
-    _run(job.id, ResearchTransport(hits=[SUPPORT_HIT]))
+    _run(job.id, ResearchTransport(hits=[{**SUPPORT_HIT, "text": claim["body"] + " The published table is the official record."}]))
     report = client.get(f"/claims/{claim['id']}/research").json()
     assert report["latest"]["status"] == "completed"
     assert report["latest"]["findings"]
     finding = report["latest"]["findings"][0]
     assert finding["url"]
-    assert "quarterly figure" in (finding["excerpt"] or "").lower()
+    assert "mapped figure" in (finding["excerpt"] or "").lower()
     assert finding["query"]
     assert finding["retrieved_at"]
     assert finding["source_id"]
@@ -231,7 +232,7 @@ def test_library_reuse_skips_settled_question_and_researches_new_point():
         json={
             "question": question,
             "direct_answer": "yes",
-            "status": "unresolved",
+            "status": "supported",
             "facts": "The agency published the quarterly figure in table 1.",
             "interpretation": "The table is the recorded figure.",
             "uncertainty": "The table is the available record.",
@@ -272,9 +273,12 @@ def test_library_reuse_skips_settled_question_and_researches_new_point():
 
 def test_contradicting_evidence_is_kept_and_not_treated_as_proof():
     debate = client.post("/debates", json={"title": "Both directions", "fixed_question": f"Did the agency publish the disputed figure {next(_seq)}?"}).json()
-    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": "The agency published the quarterly figure in table 1.", "claim_type": "factual"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": f"The agency published the disputed figure in table {next(_seq)}.", "claim_type": "factual"}).json()
     job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
-    _run(job.id, ResearchTransport(hits=[SUPPORT_HIT, CONTRA_HIT], contradict=True))
+    _run(job.id, ResearchTransport(hits=[
+        {**SUPPORT_HIT, "text": claim["body"] + " The published table is the official record."},
+        {**CONTRA_HIT, "text": "The later audit found the agency did not publish the disputed figure in that table."},
+    ], contradict=True))
     report = client.get(f"/claims/{claim['id']}/research").json()
     stances = {item["stance"] for item in report["latest"]["findings"]}
     assert stances
@@ -342,7 +346,8 @@ def test_off_topic_and_fragment_records_are_dropped():
     assert "95% effective" in finding["excerpt"]
     assert "And the damage" not in (finding["excerpt"] or "")
     summary = client.get(f"/claims/{claim['id']}/evidence-summary").json()
-    assert summary["citation_count"] >= 1
+    assert summary["citation_count"] == 0
+    assert "Direction was not judged" in (report["latest"]["result_summary"] or "")
     assert (summary.get("confidence") or {}).get("label") not in {"Supported", "Verified"}
 
 
@@ -363,6 +368,7 @@ def test_open_question_shows_the_answer_a_source_gives():
     assert finding["stance"] == "unknown"
     assert finding["answer_given"] in {None, ""}
     assert "seventeenth day of September" in (finding["excerpt"] or "")
+    assert "No source was judged to answer" in (report["latest"]["result_summary"] or "")
     assert "Gives this answer" not in finding["stance_label"]
     assert report["latest"]["search_summary"].startswith("Searched ")
 
@@ -484,7 +490,7 @@ def test_model_can_drop_or_judge_a_retrieved_record(monkeypatch):
     debate = client.post("/debates", json={"title": "Model judge", "fixed_question": f"Does the measles vaccine prevent measles model {next(_seq)}?"}).json()
     claim = client.post(
         f"/debates/{debate['id']}/claims",
-        json={"body": "The measles vaccine prevents measles infection.", "claim_type": "factual"},
+        json={"body": f"The measles vaccine prevents measles infection in group {next(_seq)}.", "claim_type": "factual"},
     ).json()
     job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
     _run(job.id, ResearchTransport(hits=[
@@ -516,9 +522,9 @@ def test_model_failure_falls_back_and_unsourced_quote_is_rejected(monkeypatch):
     monkeypatch.setattr(settings, "research_llm_model", "test-model")
     monkeypatch.setattr(grounding, "_ask", lambda prompt: None)
     debate = client.post("/debates", json={"title": "Model fallback", "fixed_question": f"Did the agency publish the fallback figure {next(_seq)}?"}).json()
-    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": "The agency published the quarterly figure in table 1.", "claim_type": "factual"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": f"The agency published the fallback figure in table {next(_seq)}.", "claim_type": "factual"}).json()
     job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
-    _run(job.id, ResearchTransport(hits=[SUPPORT_HIT]))
+    _run(job.id, ResearchTransport(hits=[{**SUPPORT_HIT, "text": claim["body"] + " The table is the official record."}]))
     report = client.get(f"/claims/{claim['id']}/research").json()
     assert report["latest"]["findings"]
     assert report["latest"]["findings"][0]["stance"] == "unknown"
@@ -559,3 +565,191 @@ def test_found_record_with_metadata_mismatch_is_not_scored_as_missing():
     assert assessment["cited_source_note"] != "cited source: no record found"
     assert assessment["label"] != "Unsupported"
     assert "Measles Vaccine" in assessment["automated_source_check_detail"]
+
+
+def test_identical_question_reuses_completed_research_and_negation_does_not():
+    question = f"Did the agency publish the reused figure {next(_seq)}?"
+    first = client.post("/debates", json={"title": "First", "fixed_question": question}).json()
+    job = _jobs(subject_type="debate", subject_id=first["id"])[0]
+    _run(job.id, ResearchTransport(hits=[SUPPORT_HIT]))
+    second = client.post("/debates", json={"title": "Second", "fixed_question": question}).json()
+    assert _jobs(subject_type="debate", subject_id=second["id"]) == []
+    report = client.get(f"/debates/{second['id']}/research").json()
+    assert "Reused unreviewed research" in (report["debate"].get("reuse_note") or "")
+    assert report["debate"]["latest"]["findings"]
+    opposite = client.post("/debates", json={"title": "Opposite", "fixed_question": question.replace("Did", "Did not")}).json()
+    assert _jobs(subject_type="debate", subject_id=opposite["id"])
+
+
+def test_unresolved_library_entry_is_not_treated_as_settled():
+    headers, _user = _account(UserRole.moderator)
+    source = client.post("/sources", headers=headers, json={"title": "Agency table", "url": f"https://example.gov/open-{next(_seq)}", "source_type": "government_record"}).json()
+    debate = client.post("/debates", json={"title": "Open record", "fixed_question": "What does the open source say?"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": f"The agency published the open figure in table {next(_seq)}.", "claim_type": "factual"}).json()
+    citation = client.post("/citations", json={"source_id": source["id"], "locator": "table 1", "excerpt": claim["body"]}).json()
+    client.post(f"/claims/{claim['id']}/evidence", json={"citation_id": citation["id"], "stance": "supports", "claim_supported": claim["body"]})
+    question = f"Did the agency publish the open figure {next(_seq)}?"
+    entry = client.post(
+        "/library/entries",
+        headers=headers,
+        json={
+            "question": question,
+            "direct_answer": "yes",
+            "status": "unresolved",
+            "facts": claim["body"],
+            "interpretation": "The table is the recorded figure.",
+            "uncertainty": "The entry is not settled.",
+            "supporting_claim_ids": [claim["id"]],
+            "source_ids": [source["id"]],
+            "verification_event_ids": [],
+            "covered_points": [claim["body"]],
+            "change_log": "Unresolved entry.",
+        },
+    )
+    assert entry.status_code == 201, entry.text
+    opened = client.post("/debates", json={"title": "Not settled", "fixed_question": question}).json()
+    assert opened["library_served"] is False
+    opposite = "The agency did not publish the open figure in table 1."
+    from app.services.research.match import same_question
+
+    assert not same_question(claim["body"], opposite)
+    assert not same_question("Did unemployment rise in 2020?", "Did unemployment rise in 2021?")
+
+
+def test_related_question_still_researches_and_records_the_earlier_job():
+    first_question = f"Did the agency publish the northern figure {next(_seq)}?"
+    first = client.post("/debates", json={"title": "Related first", "fixed_question": first_question}).json()
+    job = _jobs(subject_type="debate", subject_id=first["id"])[0]
+    _run(job.id, ResearchTransport(hits=[SUPPORT_HIT]))
+    related = client.post(
+        "/debates",
+        json={"title": "Related second", "fixed_question": first_question.replace("publish", "report")},
+    ).json()
+    jobs = _jobs(subject_type="debate", subject_id=related["id"])
+    assert jobs
+    assert str(job.id) in (jobs[0].related_job_ids or "")
+
+
+def test_abbreviations_questions_and_timestamps():
+    from app.services.research.excerpt import complete_passage, split_sentences
+
+    sentences = split_sentences("Mr. Hale cited the U.S. report in Miranda v. Arizona. The court agreed.")
+    assert sentences[0].startswith("Mr. Hale")
+    assert not complete_passage("How many ounces are in a pound of silver?")
+    assert not complete_passage("00:41:51 The unemployment rate started rising after the earlier crisis ended.")
+
+
+def test_assistant_handoff_rejects_a_fabricated_quote(monkeypatch):
+    from app.core.config import settings
+    from app.models.research import ResearchRejection
+    from app.services.research.assistant import submit_results
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    debate = client.post("/debates", json={"title": "Assistant", "fixed_question": f"Did the agency publish the assisted figure {next(_seq)}?"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": f"The agency published the assisted figure in table {next(_seq)}.", "claim_type": "factual"}).json()
+    job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
+    _run(job.id, ResearchTransport())
+    report = client.get(f"/claims/{claim['id']}/research").json()
+    assert report["status_label"] == "Waiting for the research assistant"
+
+    class PageTransport:
+        def request(self, method, url, headers=None, data=None):
+            if url == "https://example.org/agency-table":
+                return HttpResponse(status=200, url=url, body=b"The agency published the quarterly figure in table 1.", content_type="text/plain")
+            return HttpResponse(status=404, url=url, body=b"", content_type="text/plain")
+
+    with SessionLocal() as db:
+        receipt = submit_results(db, job.id, {
+            "status": "found",
+            "findings": [
+                {
+                    "url": "https://example.org/agency-table",
+                    "title": "Agency quarterly table",
+                    "publisher": "Example Agency",
+                    "quote": "The agency published the quarterly figure in table 1.",
+                    "direction": "supports",
+                    "query": "agency quarterly figure",
+                    "reason": "The table states the figure.",
+                },
+                {
+                    "url": "https://example.org/agency-table",
+                    "title": "Agency quarterly table",
+                    "publisher": "Example Agency",
+                    "quote": "The agency never published any quarterly figure.",
+                    "direction": "contradicts",
+                    "query": "agency quarterly figure",
+                    "reason": "Fabricated.",
+                },
+                {
+                    "url": "http://127.0.0.1/secret",
+                    "title": "Internal page",
+                    "quote": "The agency published the quarterly figure in table 1.",
+                    "direction": "supports",
+                    "query": "agency quarterly figure",
+                    "reason": "Internal.",
+                },
+            ],
+        }, transport=PageTransport())
+        rejected = db.query(ResearchRejection).filter(ResearchRejection.job_id == job.id).all()
+    assert receipt["accepted"] == 1
+    assert receipt["rejected"] == 2
+    assert any("not found" in row.reason for row in rejected)
+    assert any("private or internal" in row.reason for row in rejected)
+    report = client.get(f"/claims/{claim['id']}/research").json()
+    assert report["latest"]["findings"][0]["catalog"] == "Found by the research assistant"
+    summary = client.get(f"/claims/{claim['id']}/evidence-summary").json()
+    assert summary["citation_count"] == 1
+    assert (summary.get("confidence") or {}).get("label") not in {"Supported", "Verified"}
+
+
+def test_narrower_finding_is_linked_when_a_later_question_matches_that_point(monkeypatch):
+    from app.core.config import settings
+    from app.services.research.assistant import submit_results
+
+    monkeypatch.setattr(settings, "research_assistant_enabled", True)
+    marker = next(_seq)
+    debate = client.post("/debates", json={"title": "Broad vaccine", "fixed_question": f"How effective are vaccines {marker}?"}).json()
+    job = _jobs(subject_type="debate", subject_id=debate["id"])[0]
+    _run(job.id, ResearchTransport())
+    flu_point = f"The flu vaccine reduced influenza cases in study {marker}."
+    flu_quote = f"The flu vaccine reduced influenza cases in study {marker}."
+
+    class PageTransport:
+        def request(self, method, url, headers=None, data=None):
+            body = (
+                "Vaccines reduce illness in several studies. "
+                + flu_quote
+            ).encode()
+            return HttpResponse(status=200, url=url, body=body, content_type="text/plain")
+
+    with SessionLocal() as db:
+        receipt = submit_results(db, job.id, {
+            "status": "found",
+            "findings": [{
+                "url": "https://example.org/vaccine-review",
+                "title": "Vaccine review",
+                "publisher": "Example",
+                "quote": "Vaccines reduce illness in several studies.",
+                "direction": "supports",
+                "point": f"How effective are vaccines {marker}?",
+                "query": "vaccine efficacy",
+                "reason": "The review discusses vaccine efficacy.",
+                "additional_findings": [{
+                    "quote": flu_quote,
+                    "point": flu_point,
+                    "direction": "supports",
+                    "reason": "The same review addresses the flu vaccine.",
+                }],
+            }],
+        }, transport=PageTransport())
+    assert receipt["accepted"] == 2
+    later = client.post("/debates", json={"title": "Flu", "fixed_question": flu_point}).json()
+    report = client.get(f"/debates/{later['id']}/research").json()
+    excerpts = [item.get("excerpt") for item in (report["debate"].get("latest") or {}).get("findings") or []]
+    assert flu_quote in excerpts
+    assert "unreviewed research" in (report["debate"].get("reuse_note") or "").lower()
+    assert _jobs(subject_type="debate", subject_id=later["id"])
+    opposite = client.post("/debates", json={"title": "Not flu", "fixed_question": f"The flu vaccine did not reduce influenza cases in study {marker}."}).json()
+    opposite_report = client.get(f"/debates/{opposite['id']}/research").json()
+    opposite_excerpts = [item.get("excerpt") for item in (opposite_report["debate"].get("latest") or {}).get("findings") or []]
+    assert flu_quote not in opposite_excerpts

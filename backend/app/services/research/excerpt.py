@@ -7,13 +7,20 @@ from app.services.factcheck.text import jaccard
 from app.services.research.query import addresses_point, term_keys
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_ABBREV = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|v|U\.S|U\.K|E\.U|e\.g|i\.e|etc|No|Fig|al)\.",
+    re.I,
+)
+_TIMESTAMP = re.compile(r"\b\d{1,2}:\d{2}:\d{2}\b")
 
 
 def split_sentences(text: str) -> list[str]:
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if not cleaned:
         return []
-    return [part.strip() for part in _SENTENCE.split(cleaned) if part.strip()]
+    protected = _ABBREV.sub(lambda match: match.group(0).replace(".", "\u2024"), cleaned)
+    parts = [part.replace("\u2024", ".").strip() for part in _SENTENCE.split(protected) if part.strip()]
+    return parts
 
 
 def complete_passage(text: str) -> bool:
@@ -21,6 +28,10 @@ def complete_passage(text: str) -> bool:
     if len(passage) < 40 or len(passage.split()) < 8:
         return False
     if passage[-1] not in ".!?":
+        return False
+    if passage.endswith("?") and "." not in passage and "!" not in passage:
+        return False
+    if _TIMESTAMP.search(passage):
         return False
     if re.fullmatch(r"[\d:.\sAPMapm/-]+", passage):
         return False

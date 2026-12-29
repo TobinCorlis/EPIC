@@ -27,7 +27,7 @@ def existing_open_job(db: Session, subject_type: str, subject_id: int) -> Resear
         .filter(
             ResearchJob.subject_type == subject_type,
             ResearchJob.subject_id == subject_id,
-            ResearchJob.status.in_({ResearchJobStatus.queued, ResearchJobStatus.running}),
+            ResearchJob.status.in_({ResearchJobStatus.queued, ResearchJobStatus.running, ResearchJobStatus.waiting}),
         )
         .order_by(ResearchJob.id.desc())
         .first()
@@ -54,6 +54,40 @@ def queue_research(
     existing = existing_open_job(db, subject_type, subject_id)
     if existing is not None and not force:
         return existing.id
+    from app.services.research.reuse import (
+        find_identical_complete,
+        find_identical_open,
+        find_related,
+        index_job,
+        record_reuse,
+        scope_for,
+    )
+
+    scope = scope_for(db, debate_id=debate_id, claim_id=claim_id)
+    key = None
+    related_ids = []
+    if not force:
+        from app.services.research.match import match_key
+
+        key = match_key(text, scope)
+        open_job = find_identical_open(db, key)
+        if open_job is not None:
+            record_reuse(db, subject_type, subject_id, open_job.id, "shared_in_progress")
+            return open_job.id
+        complete = find_identical_complete(db, key)
+        if complete is not None:
+            record_reuse(db, subject_type, subject_id, complete.id, "reused")
+            return None
+        from app.services.research.reuse import coverage, link_findings, matching_findings
+
+        point_findings = matching_findings(db, text, scope)
+        level = coverage(point_findings)
+        if level == "full":
+            link_findings(db, subject_type, subject_id, point_findings, "full")
+            return None
+        if level == "partial":
+            link_findings(db, subject_type, subject_id, point_findings, "partial")
+        related_ids = [job.id for job in find_related(db, text, scope)]
     job = ResearchJob(
         query=text,
         dossier_id=dossier_id,
@@ -65,9 +99,11 @@ def queue_research(
         claim_id=claim_id,
         argument_node_id=argument_node_id,
         library_entry_id=library_entry_id,
+        related_job_ids=",".join(str(item) for item in related_ids) or None,
     )
     db.add(job)
     db.flush()
+    index_job(db, job)
     db.add(ResearchJobEvent(job_id=job.id, progress_percent=0, step="Queued", message=message))
     return job.id
 
@@ -77,7 +113,7 @@ def library_covers_question(db: Session, question: str, population, timeframe, g
     if entry is None or entry.stale:
         return None
     version = latest_version(db, entry.id)
-    if version is None:
+    if version is None or version.status not in {"supported", "verified"}:
         return None
     return entry
 
