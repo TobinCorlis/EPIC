@@ -309,12 +309,24 @@ def search_federal_register(transport, query: str, direction: str) -> CatalogRes
     return _ok("federal_register", label, query, direction, url, response, hits)
 
 
+def _not_set_up(catalog: str, label: str, query: str, direction: str, detail: str) -> CatalogResult:
+    return CatalogResult(
+        catalog=catalog,
+        catalog_label=label,
+        query=query,
+        direction=direction,
+        status="not_set_up",
+        request_url="",
+        error_message=detail,
+    )
+
+
 def search_courtlistener(transport, query: str, direction: str) -> CatalogResult:
     label = "CourtListener legal records"
+    if not settings.courtlistener_api_token.strip():
+        return _not_set_up("courtlistener", label, query, direction, "CourtListener is not set up. No token is configured.")
     url = "https://www.courtlistener.com/api/rest/v4/search/?" + urlencode({"q": query, "type": "o"})
-    headers = {}
-    if settings.courtlistener_api_token.strip():
-        headers["Authorization"] = f"Token {settings.courtlistener_api_token.strip()}"
+    headers = {"Authorization": f"Token {settings.courtlistener_api_token.strip()}"}
     response = transport.request("GET", url, headers=headers or None)
     payload = _loads(response)
     if response.status in {401, 403}:
@@ -496,7 +508,7 @@ def search_internet_archive(transport, query: str, direction: str) -> CatalogRes
 def search_govinfo(transport, query: str, direction: str) -> CatalogResult | None:
     key = settings.govinfo_api_key.strip()
     if not key:
-        return None
+        return _not_set_up("govinfo", "govinfo official publications", query, direction, "govinfo is not set up. No API key is configured.")
     label = "govinfo official publications"
     url = "https://api.govinfo.gov/search?" + urlencode({"api_key": key})
     response = transport.request(
@@ -529,6 +541,73 @@ def search_govinfo(transport, query: str, direction: str) -> CatalogResult | Non
             retrieved_from=url,
         ))
     return _ok("govinfo", label, query, direction, url, response, hits)
+
+
+def search_national_archives(transport, query: str, direction: str) -> CatalogResult | None:
+    folded = query.casefold()
+    pages = []
+    if "constitution" in folded:
+        pages.append(("Constitution of the United States", "https://www.archives.gov/founding-docs/constitution-transcript"))
+    if "declaration" in folded and "independence" in folded:
+        pages.append(("Declaration of Independence", "https://www.archives.gov/founding-docs/declaration-transcript"))
+    if "bill of rights" in folded:
+        pages.append(("Bill of Rights", "https://www.archives.gov/founding-docs/bill-of-rights-transcript"))
+    if not pages:
+        return None
+    label = "National Archives founding documents"
+    hits = []
+    last = None
+    request_url = pages[0][1]
+    for title, url in pages:
+        response = transport.request("GET", url)
+        last = response
+        request_url = url
+        if response.error or response.status is None or response.status >= 400:
+            return _failed("national_archives", label, query, direction, url, response, response.error or f"National Archives returned HTTP {response.status}")
+        from app.services.factcheck.text import extract_text
+
+        text = extract_text(response.body, response.content_type) or ""
+        hits.append(CatalogHit(
+            catalog="national_archives",
+            catalog_label=label,
+            title=title,
+            url=url,
+            identifier=url,
+            snippet=text if text.strip() else None,
+            publisher="National Archives",
+            source_kind="primary_law",
+            retrieved_from=url,
+        ))
+    return _ok("national_archives", label, query, direction, request_url, last, hits)
+
+
+def fetch_loc_text(transport, item_url: str) -> tuple[str | None, str | None]:
+    if not item_url or "loc.gov/item/" not in item_url:
+        return None, None
+    json_url = item_url.split("?")[0].rstrip("/") + "/?fo=json"
+    response = transport.request("GET", json_url)
+    payload = _loads(response)
+    if not isinstance(payload, dict):
+        return None, json_url
+    resources = payload.get("resources") or []
+    text_url = None
+    if isinstance(resources, list):
+        for resource in resources:
+            if isinstance(resource, dict) and resource.get("fulltext_derivative"):
+                text_url = resource["fulltext_derivative"]
+                break
+    if not text_url:
+        return None, json_url
+    text_response = transport.request("GET", text_url)
+    pages = _loads(text_response)
+    if not isinstance(pages, dict):
+        return None, text_url
+    chunks = []
+    for page in pages.values():
+        if isinstance(page, dict) and page.get("fulltext"):
+            chunks.append(str(page["fulltext"]))
+    joined = "\n".join(chunks).strip()
+    return (joined or None), text_url
 
 
 def search_web(transport, query: str, direction: str) -> CatalogResult | None:
@@ -572,6 +651,7 @@ def search_web(transport, query: str, direction: str) -> CatalogResult | None:
 
 
 CATALOG_SEARCHERS = (
+    search_national_archives,
     search_federal_register,
     search_courtlistener,
     search_datagov,
@@ -597,4 +677,6 @@ def search_catalogs(transport, query: str, direction: str) -> list[CatalogResult
 
 
 def contradict_query(query: str) -> str:
-    return f"evidence against {query.strip()}"
+    from app.services.research.query import counter_query
+
+    return counter_query(query)

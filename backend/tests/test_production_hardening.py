@@ -77,7 +77,7 @@ def test_database_backed_worker_claims_and_completes_job():
     assert completed.status == ResearchJobStatus.completed
     assert completed.progress_percent == 100
     assert completed.result_summary
-    assert "no records" in completed.result_summary.lower()
+    assert "no records" in completed.result_summary.lower() or "no relevant records" in completed.result_summary.lower()
     assert completed.worker_id == "test-worker"
     assert completed.attempt_count == 1
     db.close()

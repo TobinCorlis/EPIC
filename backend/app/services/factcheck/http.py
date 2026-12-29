@@ -150,7 +150,7 @@ class HttpxTransport:
             row.fetched_at = utcnow()
             row.expires_at = utcnow() + timedelta(hours=settings.factcheck_cache_hours)
             commit_with_retry(db)
-        except OperationalError:
+        except (OperationalError, Exception):
             db.rollback()
         finally:
             db.close()

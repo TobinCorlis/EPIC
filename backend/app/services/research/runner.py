@@ -21,9 +21,11 @@ from app.services.evidence_scoring import score_source
 from app.services.factcheck.http import get_transport
 from app.services.factcheck.runner import run_source_checks
 from app.services.factcheck.status import findability_for_source
-from app.services.factcheck.text import extract_text, jaccard
-from app.services.research.catalogs import PRIMARY_KINDS, CatalogHit, contradict_query, search_catalogs
-from app.services.research.excerpt import scope_note, stance_for, verbatim_excerpt
+from app.services.factcheck.text import extract_text
+from app.services.research.catalogs import PRIMARY_KINDS, CatalogHit, fetch_loc_text, search_catalogs
+from app.services.research.excerpt import answer_given, bearing_passage, direction_for, scope_note
+from app.services.research.grounding import grounded_quote
+from app.services.research.query import addresses_point, counter_query, is_open_question, subject_query
 
 BLOCKED_MARKERS = (
     "request access",
@@ -42,7 +44,6 @@ GENERIC_SNIPPETS = {
     "also available in digital form",
     "microfilmed for preservation also available in digital form.",
 }
-from app.services.research.grounding import grounded_quote
 
 KIND_TO_TYPE = {
     "primary_law": SourceType.primary_law,
@@ -114,30 +115,21 @@ def _usable_text(text: str | None) -> str | None:
 
 
 def _fetch_text(transport, hit: CatalogHit) -> tuple[str | None, str | None]:
+    if hit.url and "loc.gov/item/" in hit.url:
+        loc_text, loc_from = fetch_loc_text(transport, hit.url)
+        usable = _usable_text(loc_text)
+        if usable:
+            return usable, loc_from
     snippet = _usable_text(hit.snippet)
-    if snippet:
+    if snippet and len(snippet) >= 40:
         return snippet, hit.retrieved_from
     if not hit.url:
-        return None, hit.retrieved_from
+        return snippet, hit.retrieved_from
     response = transport.request("GET", hit.url)
     if response.error or response.status is None or response.status >= 400:
-        return None, hit.url
+        return snippet, hit.url
     extracted = _usable_text(extract_text(response.body, response.content_type))
-    return extracted, response.url
-
-
-def _relevant(query: str, hit: CatalogHit) -> bool:
-    from app.services.factcheck.text import tokens
-
-    blob = " ".join(part for part in (hit.title, hit.snippet) if part)
-    needed = {token for token in tokens(query) if len(token) > 3}
-    found = tokens(blob)
-    if not needed:
-        return True
-    key = {token for token in needed if len(token) >= 7}
-    if key and not (key & found):
-        return False
-    return len(needed & found) >= min(2, len(needed)) or jaccard(query, blob) >= 0.12
+    return extracted or snippet, response.url
 
 
 def _link_claim(db: Session, job: ResearchJob, source: Source, excerpt: str, stance: str) -> tuple[int | None, int | None]:
@@ -149,17 +141,12 @@ def _link_claim(db: Session, job: ResearchJob, source: Source, excerpt: str, sta
     citation = Citation(source_id=source.id, locator="automated research excerpt", excerpt=excerpt, accessed_at=utcnow())
     db.add(citation)
     db.flush()
-    existing = (
-        db.query(ClaimEvidence)
-        .filter(ClaimEvidence.claim_id == claim.id, ClaimEvidence.citation_id == citation.id)
-        .one_or_none()
-    )
-    if existing is not None:
-        return citation.id, existing.id
     stance_enum = {
         "supports": EvidenceStance.supports,
         "contradicts": EvidenceStance.contradicts,
         "contextualizes": EvidenceStance.contextualizes,
+        "answers": EvidenceStance.contextualizes,
+        "unknown": EvidenceStance.contextualizes,
     }.get(stance, EvidenceStance.contextualizes)
     link = ClaimEvidence(
         claim_id=claim.id,
@@ -199,6 +186,13 @@ def _kind_rank(kind: str) -> int:
     return order.index(kind) if kind in order else len(order)
 
 
+def _plain_query(raw: str) -> str:
+    text = (raw or "").strip()
+    if text.lower().startswith("new point, not yet researched:"):
+        text = text.split(":", 1)[1].strip() or text
+    return text
+
+
 def run_research_job(job_id: int, transport=None) -> None:
     from app.core.database import SessionLocal
 
@@ -214,10 +208,12 @@ def run_research_job(job_id: int, transport=None) -> None:
         _event(db, job, 5, "Searching public records", "Searching official, archival, statistical, and scholarly catalogs.")
         db.commit()
 
-        search_query = job.query
-        if search_query.lower().startswith("new point, not yet researched:"):
-            search_query = search_query.split(":", 1)[1].strip() or job.query
-        queries = [("question", search_query), ("contradicting", contradict_query(search_query))]
+        point = _plain_query(job.query)
+        search_query = subject_query(point)
+        open_question = is_open_question(point)
+        queries = [("question", search_query)]
+        if not open_question:
+            queries.append(("contradicting", counter_query(point)))
         searches = []
         hits: list[tuple[str, CatalogHit]] = []
         seen = set()
@@ -242,11 +238,11 @@ def run_research_job(job_id: int, transport=None) -> None:
             return
         ran = [item for item in searches if item.status in {"ok", "empty"}]
         failed = [item for item in searches if item.status == "failed"]
+        skipped = [item for item in searches if item.status == "not_set_up"]
         catalogs = []
         for item in searches:
-            label = item.catalog_label
-            if label not in catalogs:
-                catalogs.append(label)
+            if item.catalog_label not in catalogs:
+                catalogs.append(item.catalog_label)
         job.searched_catalogs = "; ".join(catalogs)
 
         if not ran:
@@ -259,35 +255,29 @@ def run_research_job(job_id: int, transport=None) -> None:
             db.commit()
             return
 
-        _event(db, job, 55, "Reading retrieved records", "Collecting verbatim excerpts from the records that came back.")
+        _event(db, job, 55, "Reading retrieved records", "Keeping only passages that address the point being asked.")
         db.commit()
 
         geography, timeframe, population = _scope_fields(db, job)
-        findings_stored = 0
+        kept: list[ResearchFinding] = []
         hits.sort(key=lambda item: _kind_rank(item[1].source_kind))
         for direction, hit in hits:
             job = db.get(ResearchJob, job_id)
             if job is None or job.status == ResearchJobStatus.cancelled:
                 return
-            if not _relevant(search_query, hit):
-                continue
             text, retrieved_from = _fetch_text(client, hit)
-            excerpt = verbatim_excerpt(text, search_query) if text else None
-            excerpt_note = None
+            excerpt = bearing_passage(text, point, title=hit.title) if text else None
             if excerpt:
-                grounded = grounded_quote(excerpt, search_query)
+                grounded = grounded_quote(excerpt, point)
                 if grounded is None:
-                    excerpt_note = "A model reply was discarded because it was not a quote from the retrieved source."
-                    excerpt = verbatim_excerpt(text, job.query)
-                else:
+                    excerpt = bearing_passage(text, point, title=hit.title)
+                elif addresses_point(point, grounded, hit.title):
                     excerpt = grounded
-            elif text:
-                excerpt_note = "The retrieved text had no sentence that could be quoted."
-            else:
-                excerpt_note = "The source text was not accessible. The catalog listing is stored, and no passage was invented."
-            stance, overlap = stance_for(search_query, excerpt, hit.title)
-            if direction == "contradicting" and stance == "supports" and overlap < 0.35:
-                stance = "contextualizes"
+            if not excerpt or not addresses_point(point, excerpt, hit.title):
+                continue
+            if open_question and not answer_given(point, excerpt):
+                continue
+            stance, overlap = direction_for(point, excerpt, hit.title)
             source = _source_for_hit(db, hit)
             if job.dossier_id:
                 already = (
@@ -306,7 +296,7 @@ def run_research_job(job_id: int, transport=None) -> None:
                 source = db.get(Source, source.id)
                 check_status = findability_for_source(db, source.id) if source is not None else "not_checked"
             citation_id, link_id = (None, None)
-            if excerpt and job.claim_id and overlap >= 0.12:
+            if job.claim_id:
                 citation_id, link_id = _link_claim(db, job, source, excerpt, stance)
             finding = ResearchFinding(
                 job_id=job.id,
@@ -317,60 +307,82 @@ def run_research_job(job_id: int, transport=None) -> None:
                 claim_evidence_id=link_id,
                 catalog=hit.catalog,
                 catalog_label=hit.catalog_label,
-                query=search_query if direction == "question" else contradict_query(search_query),
+                query=search_query if direction == "question" else counter_query(point),
                 title=hit.title[:500],
                 url=hit.url,
                 identifier=hit.identifier,
                 excerpt=excerpt,
-                excerpt_note=excerpt_note,
+                excerpt_note=None,
+                answer_given=answer_given(point, excerpt),
                 stance=stance,
                 overlap_score=overlap,
-                source_kind=hit.source_kind,
+                source_kind=hit.source_kind if excerpt else "unknown",
                 retrieved_at=utcnow(),
                 retrieved_from=retrieved_from or hit.retrieved_from,
                 check_status=str(check_status)[:40] if check_status else None,
                 scope_note=scope_note(excerpt, geography, timeframe, population),
             )
             db.add(finding)
-            findings_stored += 1
+            kept.append(finding)
             db.commit()
 
         job = db.get(ResearchJob, job_id)
         if job is None or job.status == ResearchJobStatus.cancelled:
             return
-        supporting = db.query(ResearchFinding).filter(ResearchFinding.job_id == job.id, ResearchFinding.stance == "supports").count()
-        contradicting = db.query(ResearchFinding).filter(ResearchFinding.job_id == job.id, ResearchFinding.stance == "contradicts").count()
-        primary = db.query(ResearchFinding).filter(ResearchFinding.job_id == job.id, ResearchFinding.source_kind.in_(PRIMARY_KINDS)).count()
+        findings_stored = len(kept)
+        supporting = sum(1 for row in kept if row.stance == "supports")
+        contradicting = sum(1 for row in kept if row.stance == "contradicts")
+        answering = sum(1 for row in kept if row.stance == "answers")
+        primary = sum(1 for row in kept if row.source_kind in PRIMARY_KINDS)
+        searched = len({item.catalog for item in searches if item.status in {"ok", "empty", "failed"}})
+        unreachable = len({item.catalog for item in failed})
+        unset = len({item.catalog for item in skipped})
+        search_note = f"Searched {searched} sources"
+        if unreachable:
+            search_note += f"; {unreachable} could not be reached"
+        if unset:
+            search_note += f"; {unset} not set up"
+        search_note += "."
         if findings_stored == 0 and not failed:
             outcome = "no_results"
-            summary = "The search ran and found no records for this topic."
+            summary = f"The search ran and found no records that address this point. {search_note}"
         elif findings_stored == 0 and failed:
             outcome = "partial"
-            summary = (
-                f"The search ran. {len(failed)} catalog search(es) failed, and no records were kept."
-            )
+            summary = f"The search partly finished. No relevant records were kept. {search_note}"
         elif failed:
             outcome = "partial"
-            summary = (
-                f"Found {findings_stored} record(s), including {primary} primary or official record(s). "
-                f"{supporting} bear toward the statement and {contradicting} bear against it. "
-                f"{len(failed)} catalog search(es) failed. A search hit is not proof."
-            )
+            if open_question:
+                summary = (
+                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
+                    f"{answering} give an answer from the source text. {search_note} A search hit is not proof."
+                )
+            else:
+                summary = (
+                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
+                    f"{supporting} support the statement and {contradicting} contradict it. {search_note} A search hit is not proof."
+                )
         else:
             outcome = "found"
-            summary = (
-                f"Found {findings_stored} record(s), including {primary} primary or official record(s). "
-                f"{supporting} bear toward the statement and {contradicting} bear against it. "
-                "A search hit is not proof, and nothing here is marked Verified."
-            )
+            if open_question:
+                summary = (
+                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
+                    f"{answering} give an answer from the source text. {search_note} "
+                    "A search hit is not proof, and nothing here is marked Verified."
+                )
+            else:
+                summary = (
+                    f"Found {findings_stored} relevant record(s), including {primary} primary or official record(s). "
+                    f"{supporting} support the statement and {contradicting} contradict it. {search_note} "
+                    "A search hit is not proof, and nothing here is marked Verified."
+                )
         job.status = ResearchJobStatus.completed
         job.outcome = outcome
         job.progress_percent = 100
-        job.current_step = "Search finished"
+        job.current_step = "Search partly finished" if outcome == "partial" else "Search finished"
         job.result_summary = summary
-        job.error_message = None if outcome != "partial" else f"{len(failed)} catalog search(es) failed."
+        job.error_message = None if outcome != "partial" else search_note
         job.completed_at = utcnow()
-        _event(db, job, 100, "Search finished", summary)
+        _event(db, job, 100, job.current_step, summary)
         db.commit()
     except Exception as exc:
         db.rollback()

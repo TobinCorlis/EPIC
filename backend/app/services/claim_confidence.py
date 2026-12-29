@@ -484,11 +484,22 @@ def assess_claim(db: Session, claim_id: int) -> dict:
     automated, automated_detail = describe_sources(db, [link.citation.source.id for link in supporting])
     breakdown["automated_source_check"] = automated
     breakdown["automated_source_check_detail"] = automated_detail
-    line = next((provenance_line(db, source_id) for source_id in findability if provenance_line(db, source_id)), None)
-    if line:
+    own_lines = []
+    for source_id in findability:
+        from app.models.evidence import Source
+
+        source = db.get(Source, source_id)
+        line = provenance_line(db, source_id)
+        title = source.title if source is not None else f"source {source_id}"
+        if line:
+            own_lines.append(f"Check for '{title}': {line}")
+        elif source_id in {link.citation.source.id for link in missing}:
+            own_lines.append(f"No automated check has been recorded for '{title}'.")
+    if own_lines:
+        joined = " ".join(own_lines)
         for factor in breakdown["factors"]:
-            if line not in factor["detail"]:
-                factor["detail"] = f"{factor['detail']} {line}"
+            if joined not in factor["detail"]:
+                factor["detail"] = f"{factor['detail']} {joined}"
     attribution_verified = any(
         (quote_by.get(link.citation_id) == "quote_found" or (llm_ok and confirmed.get(link.citation.source.id)))
         and link.citation.source.id not in retracted

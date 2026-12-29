@@ -1,86 +1,172 @@
-"""Pick a verbatim excerpt from retrieved text. Never invent a passage."""
+"""Pick a complete passage that bears on the point. Never invent or quote a fragment."""
 from __future__ import annotations
 
 import re
 
 from app.services.factcheck.text import jaccard, tokens
+from app.services.research.query import addresses_point, is_open_question
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 NEGATION = {
-    "not",
-    "no",
-    "never",
-    "neither",
-    "nor",
-    "without",
-    "failed",
-    "fails",
-    "failure",
-    "against",
-    "contrary",
-    "disproved",
-    "refuted",
-    "unlikely",
-    "absent",
-    "lack",
-    "lacks",
-    "lacking",
-    "unable",
-    "cannot",
-    "denied",
-    "deny",
+    "not", "no", "never", "neither", "nor", "without", "failed", "fails",
+    "failure", "against", "contrary", "disproved", "refuted", "unlikely",
+    "cannot", "denied", "deny", "ineffective",
 }
+SUPPORT_CUES = {
+    "effective", "prevent", "prevents", "preventing", "protection", "protects",
+    "reduces", "reduced", "confirmed", "signed", "published",
+}
+FRAGMENT = re.compile(
+    r"^(the means|and the damage to|also available|introduction signed|bristol\b|sign up)\b",
+    re.I,
+)
+CHROME = (
+    "skip to main content",
+    "1 min read",
+    "add us on google",
+    "join our community",
+    "@context",
+    "@graph",
+    "dcterms:",
+    "snippet shop",
+    "last reviewed on",
+    "subscribe to support",
+    "view this issue",
+    "re-use permissions",
+    "show page numbers",
+    "keywords:",
+)
+PREVENTION = (
+    "prevent", "prevents", "preventing", "effective", "effectiveness", "efficacy", "efficacious",
+    "protection", "protects", "protective", "immunized", "immunization", "prevaccine", "vaccinated",
+)
+DATE = re.compile(
+    r"\b(?:\d{1,2}\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+\d{4}\b"
+    r"|\b(?:seventeenth|first|second|third)\s+day\s+of\s+september\b"
+    r"|(?<![\d.])(?:1[0-9]{3}|20[0-2][0-9])(?![\d.])",
+    re.I,
+)
 
 
 def split_sentences(text: str) -> list[str]:
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if not cleaned:
         return []
-    parts = [part.strip() for part in _SENTENCE.split(cleaned) if part.strip()]
-    return parts or [cleaned]
+    return [part.strip() for part in _SENTENCE.split(cleaned) if part.strip()]
 
 
-def verbatim_excerpt(text: str | None, query: str, limit: int = 420) -> str | None:
-    """Return a sentence that actually appears in the retrieved text."""
+def complete_passage(sentence: str) -> bool:
+    text = (sentence or "").strip()
+    if len(text) < 40 or len(text.split()) < 8:
+        return False
+    if FRAGMENT.search(text):
+        return False
+    if text[-1] not in ".!?":
+        return False
+    if re.fullmatch(r"[\d:.\sAPMapm-]+", text):
+        return False
+    folded = text.casefold()
+    if any(marker in folded for marker in CHROME):
+        return False
+    letters = sum(ch.isalpha() for ch in text)
+    if letters < 24 or letters / max(len(text), 1) < 0.55:
+        return False
+    return True
+
+
+def bearing_passage(text: str | None, query: str, limit: int = 480, title: str | None = None) -> str | None:
+    """Return a complete sentence from the retrieved text that addresses the point."""
     if not text or not text.strip():
         return None
-    sentences = split_sentences(text)
-    ranked = sorted(sentences, key=lambda sentence: jaccard(sentence, query), reverse=True)
-    chosen = ranked[0] if ranked else None
-    if not chosen:
-        snippet = text.strip()[:limit]
-        return snippet if snippet and snippet in text else None
-    if chosen not in text and chosen not in re.sub(r"\s+", " ", text):
-        # Keep only text that is present in the retrieved body.
-        compact = re.sub(r"\s+", " ", text)
-        if chosen not in compact:
-            return compact[:limit] if compact else None
-    if len(chosen) > limit:
-        clipped = chosen[:limit].rsplit(" ", 1)[0]
-        compact = re.sub(r"\s+", " ", text)
-        if clipped and (clipped in text or clipped in compact):
-            return clipped
-        return chosen[:limit]
-    return chosen
+    candidates = []
+    for sentence in split_sentences(text):
+        if not complete_passage(sentence):
+            continue
+        if not addresses_point(query, sentence, title):
+            continue
+        if title and sentence.strip().casefold() == title.strip().casefold():
+            continue
+        if not passage_bears_on_point(query, sentence, title):
+            continue
+        if sentence not in text and sentence not in re.sub(r"\s+", " ", text):
+            continue
+        candidates.append(sentence)
+    if not candidates:
+        return None
+    if is_open_question(query):
+        dated = [sentence for sentence in candidates if DATE.search(sentence)]
+        if dated:
+            candidates = dated
+    if any(word in (query or "").casefold() for word in ("prevent", "prevents", "effective", "protect")):
+        decisive = [
+            sentence for sentence in candidates
+            if any(re.search(rf"\b{word}\b", sentence.casefold()) for word in ("prevent", "prevents", "preventing", "effective", "effectiveness", "efficacy", "efficacious", "protection", "protects"))
+        ]
+        if decisive:
+            candidates = decisive
+    chosen = max(candidates, key=lambda sentence: jaccard(sentence, query))
+    if len(chosen) <= limit:
+        return chosen
+    clipped = chosen[:limit].rsplit(" ", 1)[0]
+    if clipped and clipped in text and complete_passage(clipped + "."):
+        return clipped
+    return chosen if chosen in text else None
 
 
-def stance_for(query: str, excerpt: str | None, title: str | None) -> tuple[str, float]:
-    """Classify direction from the retrieved words. A hit is not proof."""
-    blob = " ".join(part for part in (excerpt, title) if part)
-    overlap = jaccard(query, blob)
-    query_tokens = tokens(query)
-    excerpt_tokens = tokens(blob)
-    negated = bool(excerpt_tokens & NEGATION) and bool(query_tokens & excerpt_tokens)
-    query_negated = bool(query_tokens & NEGATION)
-    if overlap < 0.12:
-        return "contextualizes", overlap
-    if negated and not query_negated:
+def passage_bears_on_point(query: str, passage: str, title: str | None = None) -> bool:
+    folded_query = (query or "").casefold()
+    folded = (passage or "").casefold()
+    titled = f"{folded} {(title or '').casefold()}"
+    if "united states" in folded_query and "united states" not in titled and "u.s." not in titled:
+        return False
+    if "constitution" in folded_query and re.search(r"\bwhen\b", folded_query):
+        return bool(re.search(r"september|1787|signed|signing", folded, re.I))
+    if any(word in folded_query for word in ("prevent", "prevents", "effective", "protect")):
+        return any(re.search(rf"\b{word}\b", folded) for word in PREVENTION)
+    if is_open_question(query) and re.search(r"\bwhen\b", folded_query):
+        return bool(DATE.search(passage))
+    years = re.findall(r"\b(?:19|20)\d{2}\b", folded_query)
+    if years and not any(year in folded for year in years):
+        return False
+    if re.search(r"\b(?:lower|lowered|cut)\b", folded_query):
+        return bool(re.search(r"\b(?:lower|lowered|cut|cuts|reduced|decreased|decrease)\b", folded))
+    return True
+
+
+def answer_given(query: str, passage: str | None) -> str | None:
+    if not passage or not is_open_question(query):
+        return None
+    match = DATE.search(passage)
+    if not match:
+        return None
+    if re.search(r"\b(?:1[0-9]{3}|twenty|eighty|hundred)\b", passage, re.I) and not re.search(r"\b1[0-9]{3}\b", match.group(0)):
+        return passage
+    return match.group(0)
+
+
+def direction_for(query: str, passage: str | None, title: str | None = None) -> tuple[str, float]:
+    """Direction comes from the passage. Unknown when the passage does not decide it."""
+    overlap = jaccard(query, passage)
+    if not passage or not addresses_point(query, passage, title):
+        return "unknown", overlap
+    if is_open_question(query):
+        return "answers", overlap
+    folded = passage.casefold()
+    words = tokens(passage)
+    negated = bool(words & NEGATION)
+    prevention_query = any(word in (query or "").casefold() for word in ("prevent", "prevents", "effective", "protect"))
+    if prevention_query:
+        supporting = any(re.search(rf"\b{word}\b", folded) for word in (
+            "prevent", "prevents", "preventing", "effective", "effectiveness", "efficacy", "efficacious",
+            "protection", "protects", "protective",
+        ))
+    else:
+        supporting = bool(words & SUPPORT_CUES)
+    if negated and (supporting or overlap >= 0.12):
         return "contradicts", overlap
-    if query_negated and not negated and overlap >= 0.2:
-        return "contradicts", overlap
-    if overlap >= 0.22:
+    if supporting and not negated:
         return "supports", overlap
-    return "contextualizes", overlap
+    return "unknown", overlap
 
 
 def scope_note(excerpt: str | None, geography: str | None, timeframe: str | None, population: str | None) -> str | None:

@@ -52,6 +52,6 @@ def test_automatic_research_worker_advances_job():
     assert current['status'] == 'completed'
     assert current['progress_percent'] == 100
     assert current['result_summary']
-    assert 'no records' in current['result_summary'].lower()
+    assert 'no records' in current['result_summary'].lower() or 'no relevant records' in current['result_summary'].lower()
     events = client.get(f'/knowledge/jobs/{job_id}/events').json()
-    assert events[-1]['step'] == 'Search finished'
+    assert events[-1]['step'] in {'Search finished', 'Search partly finished'}

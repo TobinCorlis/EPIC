@@ -300,7 +300,91 @@ def test_empty_and_failed_searches_are_reported_honestly():
     assert "failed" in failed["result_summary"].lower()
     research = client.get(f"/knowledge/jobs/{failed_job['id']}/research").json()
     assert research["searches"]
-    assert all(row["status"] == "failed" for row in research["searches"])
+    assert any(row["status"] == "failed" for row in research["searches"])
+    assert all(row["status"] in {"failed", "not_set_up"} for row in research["searches"])
+
+
+def test_off_topic_and_fragment_records_are_dropped():
+    debate = client.post("/debates", json={"title": "Relevance", "fixed_question": f"Does the measles vaccine prevent measles {next(_seq)}?"}).json()
+    claim = client.post(
+        f"/debates/{debate['id']}/claims",
+        json={"body": "The measles vaccine prevents measles infection.", "claim_type": "factual"},
+    ).json()
+    job = _jobs(subject_type="claim", subject_id=claim["id"])[0]
+    _run(job.id, ResearchTransport(hits=[
+        {
+            "title": "Vaccines for measles, mumps and rubella in children",
+            "url": "https://example.org/mmr-review",
+            "text": "Based on the available evidence, one MMR vaccine dose is at least 95% effective in preventing clinical measles.",
+            "kind": "peer_reviewed",
+        },
+        {
+            "title": "NEAR EAST AND SOUTH ASIA: VULNERABLE TO THE AIDS PANDEMIC",
+            "url": "https://example.org/aids-cia",
+            "text": "Minimal progress has been made toward developing a vaccine against HIV infection.",
+            "kind": "archival",
+        },
+        {
+            "title": "Voice of America broadcast",
+            "url": "https://example.org/voa",
+            "text": "And the damage to.",
+            "kind": "archival",
+        },
+    ]))
+    report = client.get(f"/claims/{claim['id']}/research").json()
+    titles = [item["title"] for item in report["latest"]["findings"]]
+    assert titles == ["Vaccines for measles, mumps and rubella in children"]
+    finding = report["latest"]["findings"][0]
+    assert finding["stance"] == "supports"
+    assert "95% effective" in finding["excerpt"]
+    assert "And the damage" not in (finding["excerpt"] or "")
+    summary = client.get(f"/claims/{claim['id']}/evidence-summary").json()
+    assert summary["citation_count"] >= 1
+    assert (summary.get("confidence") or {}).get("label") not in {"Supported", "Verified"}
+
+
+def test_open_question_shows_the_answer_a_source_gives():
+    dossier = client.post(
+        "/knowledge/dossiers",
+        json={"title": f"Constitution date {next(_seq)}", "question": "When was the United States Constitution signed?"},
+    ).json()
+    job = _jobs(subject_type="dossier", subject_id=dossier["id"])[0]
+    _run(job.id, ResearchTransport(hits=[{
+        "title": "Constitution of the United States",
+        "url": "https://example.org/constitution-text",
+        "text": "Done in Convention by the unanimous consent of the States present the seventeenth day of September in the year of our Lord one thousand seven hundred and eighty-seven.",
+        "kind": "archival",
+    }]))
+    report = client.get(f"/knowledge/dossiers/{dossier['id']}/research").json()
+    finding = report["latest"]["findings"][0]
+    assert finding["stance"] == "answers"
+    assert "seventeenth day of September" in (finding["answer_given"] or finding["excerpt"])
+    assert "Bears toward" not in finding["stance_label"]
+    assert report["latest"]["search_summary"].startswith("Searched ")
+
+
+def test_unchecked_source_provenance_does_not_borrow_another_source_check():
+    headers, _user = _account()
+    debate = client.post("/debates", json={"title": "Provenance", "fixed_question": f"Did the agency publish the checked figure {next(_seq)}?"}).json()
+    claim = client.post(f"/debates/{debate['id']}/claims", json={"body": "The agency published the quarterly figure in table 1.", "claim_type": "factual"}).json()
+    checked = client.post("/sources", headers=headers, json={"title": "Checked DOI source", "url": "https://doi.org/10.1000/example", "source_type": "peer_reviewed"}).json()
+    unchecked = client.post("/sources", headers=headers, json={"title": "CDC measles vaccination", "url": f"https://www.cdc.gov/measles/{next(_seq)}", "source_type": "government_record"}).json()
+    for source, excerpt in ((checked, "The agency published the quarterly figure in table 1."), (unchecked, "The agency published the quarterly figure in table 1.")):
+        citation = client.post("/citations", json={"source_id": source["id"], "locator": "p1", "excerpt": excerpt}).json()
+        client.post(f"/claims/{claim['id']}/evidence", json={"citation_id": citation["id"], "stance": "supports", "claim_supported": claim["body"]})
+    from app.services.factcheck.runner import run_source_checks
+
+    set_transport(ResearchTransport(hits=[]))
+    try:
+        with SessionLocal() as db:
+            run_source_checks(db, checked["id"])
+            assessment = assess_claim(db, claim["id"])
+    finally:
+        set_transport(None)
+    detail = " ".join(factor["detail"] for factor in assessment["factors"])
+    assert "CDC measles vaccination" in detail
+    assert "No automated check has been recorded for 'CDC measles vaccination'." in detail
+    assert "doi.org/10.1000/example" not in detail or "Checked DOI source" in detail
 
 
 def test_unanswerable_and_fable_are_not_factually_researched():

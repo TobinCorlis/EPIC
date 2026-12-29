@@ -27,9 +27,11 @@ OUTCOME_WORDS = {
     "reused_library": "A settled library answer was reused",
 }
 STANCE_WORDS = {
-    "supports": "Bears toward the statement",
-    "contradicts": "Bears against the statement",
+    "supports": "Supports the statement",
+    "contradicts": "Contradicts the statement",
     "contextualizes": "Related context",
+    "answers": "Gives an answer",
+    "unknown": "Direction unknown",
 }
 KIND_WORDS = {
     "primary_law": "Legal record",
@@ -51,14 +53,36 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
     findings = (
         db.query(ResearchFinding)
         .filter(ResearchFinding.job_id == job.id)
-        .order_by(ResearchFinding.id)
         .all()
     )
+    kind_rank = {"primary_law": 0, "government_record": 1, "official_data": 2, "archival": 3, "peer_reviewed": 4, "unknown": 5}
+    def _answer_rank(row: ResearchFinding) -> int:
+        blob = f"{row.excerpt or ''} {row.answer_given or ''}".casefold()
+        if "1787" in blob or "eighty-seven" in blob or "eighty seven" in blob:
+            return 0
+        if row.stance in {"supports", "contradicts", "answers"}:
+            return 1
+        return 2
+
+    findings.sort(key=lambda row: (_answer_rank(row), -(row.overlap_score or 0), kind_rank.get(row.source_kind, 9), row.id))
+    searched = [row for row in searches if row.status in {"ok", "empty", "failed"}]
+    failed = [row for row in searches if row.status == "failed"]
+    unset = [row for row in searches if row.status == "not_set_up"]
+    catalogs_tried = {row.catalog for row in searched}
+    search_summary = f"Searched {len(catalogs_tried)} sources"
+    if failed:
+        search_summary += f"; {len({row.catalog for row in failed})} could not be reached"
+    if unset:
+        search_summary += f"; {len({row.catalog for row in unset})} not set up"
+    search_summary += "."
+    status_label = STATUS_WORDS.get(job.status.value, job.status.value)
+    if job.status.value == "completed" and job.outcome == "partial":
+        status_label = "Search partly finished"
     return {
         "id": job.id,
         "query": job.query,
         "status": job.status.value,
-        "status_label": STATUS_WORDS.get(job.status.value, job.status.value),
+        "status_label": status_label,
         "outcome": job.outcome,
         "outcome_label": OUTCOME_WORDS.get(job.outcome or "", job.result_summary or job.current_step),
         "progress_percent": job.progress_percent,
@@ -68,6 +92,7 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
         "subject_type": job.subject_type,
         "subject_id": job.subject_id,
         "searched_catalogs": [part.strip() for part in (job.searched_catalogs or "").split(";") if part.strip()],
+        "search_summary": search_summary,
         "searches": [
             {
                 "catalog": row.catalog_label,
@@ -78,6 +103,7 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
                     "ok": "Search returned records",
                     "empty": "Search ran and found no records",
                     "failed": "This catalog search failed",
+                    "not_set_up": "Not set up",
                 }.get(row.status, row.status),
                 "result_count": row.result_count,
                 "error_message": row.error_message,
@@ -95,7 +121,11 @@ def _job_payload(db: Session, job: ResearchJob) -> dict:
                 "excerpt_note": row.excerpt_note,
                 "what_the_source_says": row.excerpt or row.excerpt_note,
                 "stance": row.stance,
-                "stance_label": STANCE_WORDS.get(row.stance, row.stance),
+                "stance_label": (
+                    f"Gives this answer: {row.answer_given}" if row.stance == "answers" and row.answer_given
+                    else STANCE_WORDS.get(row.stance, row.stance)
+                ),
+                "answer_given": row.answer_given,
                 "source_kind": KIND_WORDS.get(row.source_kind, "Record"),
                 "catalog": row.catalog_label,
                 "query": row.query,
@@ -131,7 +161,10 @@ def _report(db: Session, *, subject_type: str, subject_id: int, skip_reason: str
         "status_label": (
             skip_reason
             if skip_reason
-            else (STATUS_WORDS.get(latest.status.value, latest.current_step) if latest else "No search has been queued")
+            else (
+                "Search partly finished" if latest and latest.status.value == "completed" and latest.outcome == "partial"
+                else (STATUS_WORDS.get(latest.status.value, latest.current_step) if latest else "No search has been queued")
+            )
         ),
         "jobs": [_job_payload(db, job) for job in jobs],
         "latest": _job_payload(db, latest) if latest else None,

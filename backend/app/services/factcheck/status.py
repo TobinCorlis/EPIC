@@ -138,9 +138,15 @@ def describe_sources(db: Session, source_ids: list[int]) -> tuple[str, str]:
         status, detail = "not_checked", NOT_CHECKED_DETAIL
     if any(automated_record_found(db, source_id) for source_id in source_ids):
         detail = f"automated check. {detail}"
-    line = next((provenance_line(db, source_id) for source_id in source_ids if provenance_line(db, source_id)), None)
-    if line:
-        detail = f"{detail} {line}"
+    lines = []
+    for source_id in source_ids:
+        line = provenance_line(db, source_id)
+        if line:
+            lines.append(f"Source {source_id}: {line}")
+        else:
+            lines.append(f"Source {source_id}: no automated check has been recorded.")
+    if lines:
+        detail = f"{detail} {' '.join(lines)}"
     return status, detail
 
 

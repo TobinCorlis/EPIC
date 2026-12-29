@@ -189,8 +189,6 @@ def queue_for_knowledge_claim(db: Session, claim) -> list[int]:
 
 def queue_for_library_entry(db: Session, entry: ReferenceEntry, facts: str | None = None, force: bool = False) -> list[int]:
     query = entry.question
-    if facts and facts.strip():
-        query = f"{entry.question} {facts.strip()}"
     job_id = queue_research(
         db,
         query=query,
